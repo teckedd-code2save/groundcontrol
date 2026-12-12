@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireAuth } from "@/lib/auth";
 import { handleApiError, HttpError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
+import { readDelivery } from "@/lib/github-delivery";
 import { getActiveVps, getDockerContainerLabels, getDockerContainers } from "@/lib/vps";
 import { scanProjects } from "@/lib/vps";
 import { isDesktopMode } from "@/lib/runtime";
@@ -98,6 +99,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ slug: strin
       deployment: {
         ...deployment,
         sourceProject,
+        hasGithubDelivery: Boolean(readDelivery(deployment.metadataJson)),
         sourcePath: deployment.kind === "source" ? deployment.sourcePath : execution.sourcePath,
         composePath: execution.composePath,
         composeProject: execution.composeProject,
