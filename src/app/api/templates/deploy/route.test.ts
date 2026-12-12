@@ -50,3 +50,42 @@ it("identifies a prepared DNS failure and keeps image delivery stopped", async (
  expect(await response.json()).toMatchObject({ prepared: true, deployed: false, error: expect.stringContaining("retry this same deployment") });
  expect(f.enroll).toHaveBeenCalled(); expect(f.queue).not.toHaveBeenCalled();
 });
+
+async function privateRequest() {
+ const body = await request().json();
+ delete body.delivery;
+ delete body.inputs.domain;
+ body.networkAccess = "private";
+ body.inputs.health_path = "/healthz";
+ return new NextRequest("http://localhost/api/templates/deploy", { method: "POST", body: JSON.stringify(body) });
+}
+it("runs host Compose without GHCR publishing or any public route and verifies HTTP on the host", async () => {
+ f.registry.mockResolvedValue({ configured: false });
+ const response = await POST(await privateRequest());
+ const body = await response.json();
+ expect(body, JSON.stringify(body)).toMatchObject({ success: true, privateLaunch: true, runtimeVerified: true, publicVerified: false, privateEndpoint: "http://127.0.0.1:8088/healthz" });
+ expect(f.registry).not.toHaveBeenCalled();
+ expect(f.zones).not.toHaveBeenCalled();
+ expect(f.queue).not.toHaveBeenCalled();
+ expect(f.exec.mock.calls.some(([cmd]) => /caddy validate|sites\/.*caddy/.test(cmd))).toBe(false);
+ expect(f.exec.mock.calls.flatMap(([cmd]) => cmd.includes("up -d") ? [cmd] : [])).toEqual([expect.stringContaining("pull --ignore-buildable")]);
+ expect(f.exec.mock.calls.some(([cmd]) => cmd.includes("curl") && cmd.includes("127.0.0.1:8088/healthz"))).toBe(true);
+});
+it("rejects public port bindings in the private path before starting a stack", async () => {
+ const previous = f.exec.getMockImplementation()!;
+ f.exec.mockImplementation(async (cmd: string) => {
+   const result = await previous(cmd);
+   return { ...result, stdout: result.stdout === compose ? compose.replace("127.0.0.1:", "0.0.0.0:") : result.stdout };
+ });
+ const response = await POST(await privateRequest());
+ expect(response.status).toBe(400);
+ expect((await response.json()).error).toContain("loopback");
+ expect(f.exec.mock.calls.some(([cmd]) => cmd.includes("up -d"))).toBe(false);
+});
+it("reports a failed private endpoint independently of container state", async () => {
+ const previous = f.exec.getMockImplementation()!;
+ f.exec.mockImplementation(async (cmd: string) => cmd.includes("curl") ? { code: 1, stdout: "", stderr: "" } : previous(cmd));
+ const response = await POST(await privateRequest());
+ expect(response.status).toBe(502);
+ expect(await response.json()).toMatchObject({ success: false, privateLaunch: true, runtimeVerified: false, publicVerified: false, error: expect.stringContaining("private HTTP check failed") });
+});

@@ -1,5 +1,7 @@
 # GitHub image delivery
 
+For a first private Compose deployment, choose **This server**. GroundControl checks out the repository, builds and starts it on the host, and verifies the selected HTTP endpoint on loopback. You do not need GHCR, Caddy, a domain, or GitHub Actions for this option. The steps below apply to registry-backed deployments.
+
 Import the connected repository in **Projects**, then choose **Add deployment → Launch a new deployment** on a Linux server and select the repository Compose template. Review the host, environment, configuration, storage and routing. The first launch prepares the deployment and queues image delivery; it does not build or start application containers inside the launch request.
 
 Every custom service must have both a `build` recipe (context and Dockerfile in the repository) and a publishable `image: ghcr.io/OWNER/NAME`. Dependencies such as PostgreSQL or Redis can use upstream images without a build recipe. GroundControl builds custom services, verifies their registry digests, then releases those digests through the same durable worker used by MCP.

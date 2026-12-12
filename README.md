@@ -38,8 +38,8 @@ On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-co
    | **This computer** | Name the instance and supply a ready-to-use Docker image and its app port. Choose **Review deployment**, then **Launch deployment**. The app gets a private localhost address. |
    | **Linux server** | Continue through the template workflow. Review the source/image, required configuration, services, storage and routing before deploying. See [available templates](docs/TEMPLATES.md#implemented). |
 
-3. For GitHub and Compose, **GroundControl** can build and publish images without workflow YAML. Or choose **GitHub Actions** to use images from your own workflow. Connect the GitHub App and configure GHCR as described in the [image delivery guide](docs/github-image-delivery.md). Review automatic deployment for the selected branch.
-4. Before previewing Compose, GroundControl checks the required host tools. Install or fix only what the check flags, then retry. After deploying, open the application URL and verify that it works.
+3. For a GitHub Compose project, keep **This server** to build and start privately. No app hostname, proxy, GHCR credential, or Actions workflow is needed. The Compose app must bind any published ports to loopback. For a routed deployment with registry-backed delivery, choose **GroundControl** to publish to GHCR or **GitHub Actions** to use your own workflow. See the [image delivery guide](docs/github-image-delivery.md).
+4. Before previewing Compose, GroundControl checks the required host tools. Install or fix only what the check flags, then retry. After deploying, GroundControl checks the app on the host. A private deployment has no public URL.
 
 Local launches currently support one image with its default command and no extra environment configuration. Source builds, multiple services and custom configuration use Linux-server templates.
 

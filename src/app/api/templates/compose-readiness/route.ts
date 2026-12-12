@@ -11,6 +11,7 @@ const check = {
   docker: ["Docker access", "Start Docker and check that the server connection can access it."],
   compose: ["Docker Compose", "Install the Docker Compose plugin (the docker compose command)."],
   git: ["Git", "Install Git on the selected server so it can fetch this repository."],
+  curl: ["curl", "Install curl on the selected server so GroundControl can check the private app."],
   caddy: ["Caddy", "Install Caddy and check that the selected connection can read /etc/caddy/Caddyfile."],
 } as const;
 
@@ -19,6 +20,7 @@ const hostProbe = [
   "printf 'gc-compose-readiness\\n'",
   "docker info >/dev/null 2>&1 && printf 'docker\\n'",
   "docker compose version >/dev/null 2>&1 && printf 'compose\\n'",
+  "command -v curl >/dev/null 2>&1 && printf 'curl\\n'",
   "command -v git >/dev/null 2>&1 && printf 'git\\n'",
   "command -v caddy >/dev/null 2>&1 && test -r /etc/caddy/Caddyfile && printf 'caddy\\n'",
   "printf 'gc-compose-end\\n'",
@@ -27,7 +29,7 @@ const hostProbe = [
 export async function POST(req: NextRequest) {
   try {
     requireAuth(req);
-    const { hostId, source, deliveryRepository } = await req.json();
+    const { hostId, source, deliveryRepository, networkAccess } = await req.json();
     if (!["github", "local"].includes(source) || (deliveryRepository !== undefined && (source !== "github" || typeof deliveryRepository !== "string"))) {
       throw new HttpError("Choose a GitHub repository or a folder on the server.", 400);
     }
@@ -47,6 +49,7 @@ export async function POST(req: NextRequest) {
     }
     const checks: { id: string; label: string; ok: boolean; detail: string; area: "server" | "connectors" }[] = (Object.keys(check) as (keyof typeof check)[])
       .filter((key) => key !== "git" || source === "github")
+      .filter((key) => networkAccess === "private" ? key !== "caddy" : key !== "curl")
       .map((key) => ({ id: key, label: check[key][0], ok: lines.has(key), detail: check[key][1], area: "server" }));
 
     if (deliveryRepository !== undefined) {
