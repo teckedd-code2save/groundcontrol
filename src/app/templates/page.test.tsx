@@ -88,3 +88,35 @@ it("shows only blocking requirements and retries without losing the project", as
   expect(container.textContent).toContain("Reviewed configuration");
   expect(calls.some(c => c.url === "/api/templates/deploy")).toBe(false);
 });
+
+it("keeps Cloudflare DNS separate from a saved tunnel for the repository Compose wizard", async () => {
+  await render();
+  const next = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Check & continue"));
+  expect(next).toBeTruthy();
+  await act(async () => next!.click());
+  expect(container.textContent).toContain("Cloudflare DNS");
+  expect(container.textContent).toContain("allow inbound TCP 80 and 443");
+  expect(container.querySelector("#saved-tunnel")).toBeNull();
+  expect(container.textContent).not.toContain("No saved tunnels found");
+});
+
+it("still shows the saved tunnel for a template that actually uses a tunnel", async () => {
+  window.history.replaceState({}, "", "/templates");
+  await render();
+  const tunnel = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Cloudflare Tunnel Private Apps"));
+  expect(tunnel).toBeTruthy();
+  await act(async () => tunnel!.click());
+  const ghcr = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === "GHCR");
+  expect(ghcr).toBeTruthy();
+  await act(async () => ghcr!.click());
+  const image = container.querySelector('input[placeholder="ghcr.io/you/app:latest"]') as HTMLInputElement;
+  expect(image).toBeTruthy();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(image, "ghcr.io/example/app:demo");
+    image.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  const next = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Check & continue"));
+  expect(next).toBeTruthy();
+  await act(async () => next!.click());
+  expect(container.querySelector("#saved-tunnel")).not.toBeNull();
+});
