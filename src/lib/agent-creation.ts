@@ -52,7 +52,7 @@ export function normalizeCreationSpec(args: Record<string, unknown>): CreationSp
 }
 
 /** First launch must not adopt host mounts, shared volumes/networks or named containers. */
-export function validateCreationCompose(content: string, spec: CreationSpec) {
+export function validateCreationCompose(content: string, spec: Pick<CreationSpec, "publicService" | "publicPort" | "generatedEnvironmentKeys">) {
   const doc = parse(content);
   if (!doc || typeof doc !== "object" || Array.isArray(doc)) throw new HttpError("Compose must be an object.", 400);
   if (doc.include || doc.name) throw new HttpError("First launch requires a self-contained Compose file with a GC-scoped project name.", 400);

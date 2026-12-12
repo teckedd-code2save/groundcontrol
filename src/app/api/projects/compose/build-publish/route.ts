@@ -1,4 +1,4 @@
-import { verifyActionsBuild } from "@/lib/github-delivery";
+import { enforceOffHostBuild, readDelivery, verifyActionsBuild } from "@/lib/github-delivery";
 import { jsonObject } from "@/lib/agent-runtime-capabilities";
 import { agentOperationTarget, assertAgentProject } from "@/lib/agent-operation-target";
 import { buildOutput, buildFailureSummary, type BuildOutput } from "@/lib/build-output";
@@ -118,11 +118,15 @@ export async function POST(req: NextRequest) {
           { slug: projectSlug },
         ],
       },
-      select: { id: true, composePath: true },
+      select: { id: true, composePath: true, metadataJson: true },
     });
     if (!enrolled) {
       throw new HttpError("Build is not enrolled in GroundControl.", 409);
     }
+
+    enforceOffHostBuild(readDelivery(enrolled.metadataJson), "deployment.build_publish", {
+      builder, branch, verifyPublished: body.verifyPublished, actionsWorkflowName: body.actionsWorkflowName,
+    });
 
     const sourceSync = await syncGithubDeploymentSource({
       deploymentId: enrolled.id,

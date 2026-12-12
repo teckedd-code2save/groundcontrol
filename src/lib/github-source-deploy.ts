@@ -85,6 +85,7 @@ export async function sourceAccessForDeployment(deploymentId: number) {
 
   return {
     token: access.token,
+    permissions: access.permissions,
     expiresAt: access.expiresAt,
     repository: {
       fullName: repository.fullName,

@@ -53,6 +53,7 @@ it("carries the project, environment and selected host through review into deplo
   }
   const sourceNext = [...document.querySelectorAll("button")].find(b => b.textContent?.includes("Check & continue"));
   expect(sourceNext).toBeTruthy(); await act(async () => sourceNext!.click());
+  await selectBuilder("actions");
   await click("Preview →");
   expect(calls.some(c => c.url === "/api/templates/deploy")).toBe(false);
   await click("Deploy");
@@ -62,8 +63,8 @@ it("carries the project, environment and selected host through review into deplo
 it("requests the image pipeline from first launch and never labels a queued build as deployed", async () => {
   queued = true; await render();
   async function click(label: string) { const button = [...document.querySelectorAll("button")].find(b => b.textContent?.trim() === label); expect(button).toBeTruthy(); await act(async () => button!.click()); }
-  await click("Check & continue →"); await click("Preview →"); await click("Deploy");
-  expect(calls.find(c => c.url === "/api/templates/deploy")?.body?.delivery).toEqual({ executor: "agent", workflowName: "Build & Publish", autoDeploy: true });
+  await click("Check & continue →"); await selectBuilder("actions"); await click("Preview →"); await click("Deploy");
+  expect(calls.find(c => c.url === "/api/templates/deploy")?.body?.delivery).toEqual({ executor: "actions", workflowName: "Build & Publish", autoDeploy: true });
   expect(document.body.textContent).toContain("Your first deployment is prepared");
   expect(document.body.textContent).not.toContain("Deployed and verified");
   expect(calls.some(c => c.url === "/api/github/delivery/build-op")).toBe(true);
@@ -78,6 +79,7 @@ it("shows only blocking requirements and retries without losing the project", as
     await act(async () => button!.click());
   }
   await click("Check & continue →");
+  await selectBuilder("actions");
   await click("Preview →");
   expect(container.textContent).toContain("Caddy: Install Caddy.");
   expect(container.querySelector('a[href="/services?tab=bootstrap"]')?.getAttribute("target")).toBe("_blank");
@@ -94,6 +96,7 @@ it("keeps Cloudflare DNS separate from a saved tunnel for the repository Compose
   const next = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Check & continue"));
   expect(next).toBeTruthy();
   await act(async () => next!.click());
+  await selectBuilder("actions");
   expect(container.textContent).toContain("Cloudflare DNS");
   expect(container.textContent).toContain("allow inbound TCP 80 and 443");
   expect(container.querySelector("#saved-tunnel")).toBeNull();
@@ -119,4 +122,41 @@ it("still shows the saved tunnel for a template that actually uses a tunnel", as
   expect(next).toBeTruthy();
   await act(async () => next!.click());
   expect(container.querySelector("#saved-tunnel")).not.toBeNull();
+});
+
+async function selectBuilder(value: string) {
+  const field = container.querySelector<HTMLSelectElement>('select[aria-label="Image builder"]');
+  expect(field).toBeTruthy();
+  await act(async () => { field!.value = value; field!.dispatchEvent(new Event("change", { bubbles: true })); });
+}
+
+it("offers an explicit on-server build, skipping DNS and registry checks", async () => {
+  await render();
+  async function click(label: string) {
+    const button = [...container.querySelectorAll("button")].find(b => b.textContent?.trim() === label);
+    expect(button).toBeTruthy();
+    await act(async () => button!.click());
+  }
+  await click("Check & continue →");
+  await selectBuilder("server");
+  expect(container.querySelector("#app-hostname")).toBeNull();
+  expect(container.textContent).not.toContain("Configure DNS");
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Image builder"]')?.value).toBe("server");
+  await click("Preview →");
+  expect(calls.find(c => c.url === "/api/templates/compose-readiness")?.body).toMatchObject({ networkAccess: "private" });
+  expect(calls.find(c => c.url === "/api/templates/compose-readiness")?.body).not.toHaveProperty("deliveryRepository");
+  await click("Deploy");
+  const launch = calls.find(c => c.url === "/api/templates/deploy")?.body;
+  expect(launch).toMatchObject({ networkAccess: "private", createDns: false });
+  expect(launch).not.toHaveProperty("delivery");
+  expect(launch).not.toHaveProperty("domain");
+});
+
+it("defaults to the GitHub-hosted builder", async () => {
+  await render();
+  const next = [...container.querySelectorAll("button")].find(b => b.textContent?.includes("Check & continue"));
+  await act(async () => next!.click());
+  expect(container.querySelector<HTMLSelectElement>('select[aria-label="Image builder"]')?.value).toBe("actions");
+  expect(container.querySelector("#app-hostname")).not.toBeNull();
+  expect(container.querySelector('input[aria-label="Build workflow name"]')).not.toBeNull();
 });

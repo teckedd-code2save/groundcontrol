@@ -1,3 +1,4 @@
+import { enforceOffHostBuild, readDelivery } from "./github-delivery";
 import type { NextRequest } from "next/server";
 import { prisma } from "./prisma";
 import { requireAuth } from "./auth";
@@ -27,7 +28,10 @@ export async function agentOperationTarget(req: NextRequest, types: string[], ob
   if (!deployment.vpsConfig) throw new HttpError("The enrolled deployment has no host.", 409);
   const input = jsonObject(operation.inputJson);
   if (input.runtimeIdentity && input.runtimeIdentity !== runtimeIdentity(deployment)) throw new HttpError("Deployment identity changed after this operation was requested. Inspect before retrying.", 409);
-  if (!observing) requireRuntimeOperation(deployment, operation.type);
+  if (!observing) {
+    requireRuntimeOperation(deployment, operation.type);
+    enforceOffHostBuild(readDelivery(deployment.metadataJson), operation.type, input);
+  }
   return {
     operation, deployment, input, vps: { ...deployment.vpsConfig, privateKey: deployment.vpsConfig.privateKey ?? undefined, password: deployment.vpsConfig.password ?? undefined },
     projectSlug: deployment.legacyProject?.slug || deployment.slug,
