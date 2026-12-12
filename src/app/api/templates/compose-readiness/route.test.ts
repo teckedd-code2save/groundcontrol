@@ -62,6 +62,14 @@ describe("repository Compose readiness", () => {
     expect(response.headers.get("Cache-Control")).toBe("no-store");
   });
 
+  it("checks curl rather than Caddy for a private server build", async () => {
+    f.exec.mockResolvedValue(probe(["docker", "compose", "git", "curl"]));
+    const response = await POST(request({ hostId: 7, source: "github", networkAccess: "private" }));
+    expect(await response.json()).toEqual({ checks: ["docker", "compose", "git", "curl"].map(id => expect.objectContaining({ id, ok: true })) });
+    expect(f.repo).not.toHaveBeenCalled();
+    expect(f.registry).not.toHaveBeenCalled();
+  });
+
   it("does not confuse an unreachable server with missing packages", async () => {
     f.exec.mockResolvedValue({ code: 0, stdout: "docker", stderr: "sensitive diagnostics" });
     const response = await POST(request({ hostId: 7, source: "github" }));

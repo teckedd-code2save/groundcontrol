@@ -59,6 +59,10 @@ interface TemplateDeployResult {
   enrolled?: boolean;
   status?: string;
   publicVerified?: boolean;
+  privateLaunch?: boolean;
+  runtimeVerified?: boolean;
+  publicUrl?: string | null;
+  privateEndpoint?: string | null;
   error?: string | null;
 }
 
@@ -143,13 +147,15 @@ export default function TemplatesPage() {
   const [proxyConfig, setProxyConfig] = useState("");
   const [deployResult, setDeployResult] = useState<TemplateDeployResult | null>(null);
   const [deployStatus, setDeployStatus] = useState("");
-  const [deliveryExecutor, setDeliveryExecutor] = useState<"agent" | "actions">("agent");
+  const [deliveryExecutor, setDeliveryExecutor] = useState<"server" | "agent" | "actions">("server");
   const [deliveryWorkflow, setDeliveryWorkflow] = useState("Build & Publish");
   const [autoDeploy, setAutoDeploy] = useState(true);
   const [deliveryOperation, setDeliveryOperation] = useState("");
   const [deliveryFailed, setDeliveryFailed] = useState(false);
   const [deliveryComplete, setDeliveryComplete] = useState(false);
-  const githubDelivery = Boolean(projectContext?.repositoryUrl && selected?.compose_source === "repository" && sourceType === "github");
+  const repositoryBuildChoice = Boolean(projectContext?.repositoryUrl && selected?.compose_source === "repository" && sourceType === "github");
+  const privateLaunch = repositoryBuildChoice && deliveryExecutor === "server";
+  const githubDelivery = repositoryBuildChoice && !privateLaunch;
 
   useEffect(() => {
     if (!deliveryOperation || deliveryComplete || deliveryFailed) return;
@@ -436,33 +442,39 @@ export default function TemplatesPage() {
     return true;
   }
 
-  async function handlePreview() {
-    if (!selected) return;
-    if (new URLSearchParams(window.location.search).has("projectId") && !projectContext) { setResult({ ok: false, msg: projectContextError || "Wait for project details to load." }); return; }
-    setLoading(true); setResult(null); setReadinessIssues([]);
-    setDeployStatus("Validating source and required inputs…");
-    if (selected.compose_source === "repository") {
+  async function checkComposeRequirements() {
+    if (selected?.compose_source === "repository") {
       try {
         const response = await fetch("/api/templates/compose-readiness", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ hostId: projectContext?.hostId, source: sourceType, deliveryRepository: githubDelivery ? repoUrl : undefined }),
+          body: JSON.stringify({ hostId: projectContext?.hostId, source: sourceType, deliveryRepository: githubDelivery ? repoUrl : undefined, networkAccess: privateLaunch ? "private" : undefined }),
         });
         const data = await response.json();
         if (!response.ok || !Array.isArray(data.checks)) throw new Error(data.error || "Could not check deployment requirements.");
         const issues = data.checks.filter((check: SourceCheck) => !check.ok);
         if (issues.length) {
           setReadinessIssues(issues);
-          setLoading(false);
-          return;
+          return false;
         }
       } catch (error) {
         setResult({ ok: false, msg: error instanceof Error ? error.message : "Could not check deployment requirements. Try again." });
-        setLoading(false);
-        return;
+        return false;
       }
     }
-    if (!validateDnsConfiguration()) {
+    return true;
+  }
+
+  async function handlePreview() {
+    if (!selected) return;
+    if (new URLSearchParams(window.location.search).has("projectId") && !projectContext) { setResult({ ok: false, msg: projectContextError || "Wait for project details to load." }); return; }
+    setLoading(true); setResult(null); setReadinessIssues([]);
+    setDeployStatus("Validating source and required inputs…");
+    if (!(await checkComposeRequirements())) {
+      setLoading(false);
+      return;
+    }
+    if (!privateLaunch && !validateDnsConfiguration()) {
       setLoading(false);
       return;
     }
@@ -480,7 +492,7 @@ export default function TemplatesPage() {
         body: JSON.stringify({
           name: selected._filename,
           preview: true,
-          inputs: previewInputs(),
+          inputs: privateLaunch ? { ...previewInputs(), domain: "" } : previewInputs(),
           repoUrl: sourceType === "github" ? repoUrl : undefined,
           branch: sourceType === "github" ? branch : undefined,
           ghcrImage: sourceType === "ghcr" ? ghcrImage : undefined,
@@ -493,7 +505,7 @@ export default function TemplatesPage() {
       } else {
         setPreviewText(data.preview || "");
         setComposeYml(data.dockerCompose || "");
-        setProxyConfig(data.proxyConfig || "");
+        setProxyConfig(privateLaunch ? "" : data.proxyConfig || "");
         setStep("preview");
       }
     } catch { setResult({ ok: false, msg: "Preview failed — check your connection" }); }
@@ -503,8 +515,12 @@ export default function TemplatesPage() {
   async function handleDeploy() {
     if (!selected) return;
     if (new URLSearchParams(window.location.search).has("projectId") && !projectContext) { setResult({ ok: false, msg: projectContextError || "Wait for project details to load." }); return; }
-    if (!validateDnsConfiguration()) return;
-    setLoading(true); setResult(null);
+    if (!privateLaunch && !validateDnsConfiguration()) return;
+    setLoading(true); setResult(null); setReadinessIssues([]);
+    if (privateLaunch && !(await checkComposeRequirements())) {
+      setLoading(false);
+      return;
+    }
     const sourceOk = sourceValidated || (await validateSource({ silentOk: true }));
     if (!sourceOk) {
       setLoading(false);
@@ -518,23 +534,24 @@ export default function TemplatesPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           templateName: selected._filename,
-          delivery: githubDelivery ? { executor: deliveryExecutor, workflowName: deliveryWorkflow, autoDeploy } : undefined,
+          delivery: githubDelivery ? { executor: deliveryExecutor === "actions" ? "actions" : "agent", workflowName: deliveryWorkflow, autoDeploy } : undefined,
           projectGroupId: projectContext?.id,
           environmentName: projectContext?.environment,
           hostId: projectContext?.hostId,
           deploymentName: deploymentName.trim() || undefined,
-          inputs: deploymentInputs(),
+          networkAccess: privateLaunch ? "private" : undefined,
+          inputs: privateLaunch ? { ...deploymentInputs(), domain: "" } : deploymentInputs(),
           envVars: envVars.filter(e => e.key),
           repoUrl: sourceType === "github" ? repoUrl : undefined,
           branch: sourceType === "github" ? branch : undefined,
           ghcrImage: sourceType === "ghcr" ? ghcrImage : undefined,
           localPath: sourceType === "local" ? localPath : undefined,
-          domain: resolvedDomain || inputs.domain || undefined,
-          createDns: createDns && !!(resolvedDomain || inputs.domain),
-          zoneId: createDns ? effectiveZoneId || undefined : undefined,
+          domain: privateLaunch ? undefined : resolvedDomain || inputs.domain || undefined,
+          createDns: !privateLaunch && createDns && !!(resolvedDomain || inputs.domain),
+          zoneId: !privateLaunch && createDns ? effectiveZoneId || undefined : undefined,
           proxied: createDns ? true : undefined,
-          tunnelId: usesCloudflareTunnel && selectedTunnelId ? selectedTunnelId : undefined,
-          tunnelService: usesCloudflareTunnel ? `http://app:${inputs.app_port || inputs.port || "80"}` : undefined,
+          tunnelId: !privateLaunch && usesCloudflareTunnel && selectedTunnelId ? selectedTunnelId : undefined,
+          tunnelService: !privateLaunch && usesCloudflareTunnel ? `http://app:${inputs.app_port || inputs.port || "80"}` : undefined,
         }),
       });
       const data = await res.json();
@@ -543,7 +560,7 @@ export default function TemplatesPage() {
         setDeployStatus(data.message); setDeployResult({ slug: data.slug, enrolled: true, publicVerified: false });
         setResult(null); setStep("deploy");
       } else if (data.success || data.deployed) {
-        setDeployStatus("Deployment created, enrolled and attached to its environment source.");
+        setDeployStatus(data.privateLaunch ? data.runtimeVerified ? "The private app is running and verified on the server." : "The private app did not pass verification." : "Deployment created, enrolled and attached to its environment source.");
         setDeployResult(data);
         const parts = [data.message];
         if (Array.isArray(data.dns) && data.dns.length > 0) parts.push(`DNS: ${data.dns.length} record${data.dns.length === 1 ? "" : "s"} created`);
@@ -778,6 +795,21 @@ export default function TemplatesPage() {
       {/* Step 3: Configure */}
       {step === "configure" && selected && (
         <div className="space-y-6">
+          {repositoryBuildChoice && <div className="border border-border bg-card p-5 space-y-3">
+            <h3 className="text-sm font-medium">Where to build</h3>
+            <label className="block text-xs">Image builder
+              <select aria-label="Image builder" value={deliveryExecutor} onChange={event => setDeliveryExecutor(event.target.value as "server" | "agent" | "actions")} className="gc-input mt-2">
+                <option value="server">This server (no registry or domain)</option>
+                <option value="agent">GroundControl (publish to GHCR)</option>
+                <option value="actions">GitHub Actions (use published GHCR images)</option>
+              </select>
+            </label>
+            {privateLaunch ? <p className="text-xs text-muted">Build and run the repository on this server. GroundControl checks the HTTP service on the host. No public URL or automatic push deployment is configured.</p> : <>
+              {deliveryExecutor === "actions" && <label className="block text-xs">Build workflow name<input aria-label="Build workflow name" value={deliveryWorkflow} onChange={event => setDeliveryWorkflow(event.target.value)} className="gc-input mt-2" /></label>}
+              <label className="flex gap-2 text-xs"><input type="checkbox" checked={autoDeploy} onChange={event => setAutoDeploy(event.target.checked)} />Deploy updates from {branch} automatically after a successful image build.</label>
+              <p className="text-xs text-muted">Configure package access in <Link href="/settings?tab=connectors" className="underline">Settings → Connectors</Link>. GitHub Actions builds must publish the full commit SHA as tag and revision label.</p>
+            </>}
+          </div>}
           <div className="bg-card border border-border p-5">
             <h3 className="text-sm font-medium mb-4">Deployment</h3>
             <div className="space-y-4 max-w-lg">
@@ -792,7 +824,7 @@ export default function TemplatesPage() {
                 />
                 <p className="mt-1 text-[10px] text-muted">Defaults to the repository, image, or source-folder name.</p>
               </div>
-              <div>
+              {!privateLaunch && <div>
                 <label htmlFor="app-hostname" className="block text-xs font-mono text-muted mb-1">App hostname</label>
                 <input id="app-hostname" type="text" value={inputs.domain || ""}
                   onChange={e => {
@@ -818,7 +850,7 @@ export default function TemplatesPage() {
                     <p className="mt-1 text-[9px] text-muted">The DNS record will be created for this full domain. Caddy will serve at this address.</p>
                   </div>
                 )}
-              </div>
+              </div>}
               {(selected.inputs || []).filter(i => ![
                 "domain",
                 "tunnel_token",
@@ -859,7 +891,7 @@ export default function TemplatesPage() {
             ))}
           </div>
 
-          <div className="bg-card border border-border p-5">
+          {!privateLaunch && <div className="bg-card border border-border p-5">
             <div className="flex items-start justify-between gap-4">
               <div>
                 <h3 className="text-sm font-medium">Cloudflare DNS</h3>
@@ -896,9 +928,9 @@ export default function TemplatesPage() {
             {createDns && zones.length === 0 && (
               <p className="mt-3 border border-warning/30 bg-warning/5 px-3 py-2 text-xs text-warning">No active Cloudflare zones are available. Connect Cloudflare in Settings first.</p>
             )}
-          </div>
+          </div>}
 
-          {usesCloudflareTunnel && (
+          {!privateLaunch && usesCloudflareTunnel && (
             <div className="bg-card border border-border p-5">
               <h3 className="text-sm font-medium mb-3">Cloudflare Tunnel</h3>
               <label htmlFor="saved-tunnel" className="block text-xs font-mono text-muted mb-1">Saved tunnel</label>
@@ -923,19 +955,6 @@ export default function TemplatesPage() {
             </div>
           )}
 
-          {githubDelivery && <div className="border border-border bg-card p-5 space-y-3">
-            <h3 className="text-sm font-medium">Build and deploy from GitHub</h3>
-            <label className="block text-xs">Image builder
-              <select aria-label="Image builder" value={deliveryExecutor} onChange={event => setDeliveryExecutor(event.target.value as "agent" | "actions")} className="gc-input mt-2">
-                <option value="agent">GroundControl — build and publish to GHCR</option>
-                <option value="actions">GitHub Actions — use published GHCR images</option>
-              </select>
-            </label>
-            {deliveryExecutor === "actions" && <label className="block text-xs">Build workflow name<input aria-label="Build workflow name" value={deliveryWorkflow} onChange={event => setDeliveryWorkflow(event.target.value)} className="gc-input mt-2" /></label>}
-            <p className="text-xs text-muted">Each custom service needs a Dockerfile, Compose build settings and a GHCR image name. Actions must publish the full commit SHA as its tag and revision label. Database and cache images are pulled from their configured registries.</p>
-            <label className="flex gap-2 text-xs"><input type="checkbox" checked={autoDeploy} onChange={event => setAutoDeploy(event.target.checked)} />Deploy updates from {branch} automatically after a successful image build.</label>
-            <p className="text-xs text-muted">Connect missing repository or package access in <Link href="/settings?tab=connectors" className="underline">Settings → Connectors</Link>. The first deployment uses the same image pipeline as later updates.</p>
-          </div>}
           {readinessIssues.length > 0 && <section role="status" className="border border-warning/30 bg-card p-5">
             <h3 className="text-sm font-medium">Finish these before deploying</h3>
             <ul className="mt-3 space-y-2 text-sm text-muted">
@@ -951,8 +970,11 @@ export default function TemplatesPage() {
             <BackBtn onClick={() => { setReadinessIssues([]); setStep("source"); }} />
             <button onClick={handlePreview} disabled={loading}
               className="px-4 py-2 text-xs font-mono bg-accent/10 border border-accent/30 text-accent hover:bg-accent/20 disabled:opacity-40 transition-colors">
-              {loading ? "Generating..." : "Preview →"}
+              {loading ? "Checking…" : "Preview →"}
             </button>
+            {privateLaunch && <button type="button" onClick={handleDeploy} disabled={loading} className="gc-button gc-button-primary">
+              Deploy
+            </button>}
           </div>
         </div>
       )}
@@ -984,10 +1006,13 @@ export default function TemplatesPage() {
             </details>
           )}
           {deployResult && !deliveryOperation && (
-            <div className={`rounded-md border p-5 ${deployResult.publicVerified === false ? "border-warning/30 bg-warning/5" : "border-success/25 bg-success/5"}`}>
-              <h3 className={`text-sm font-medium mb-2 ${deployResult.publicVerified === false ? "text-warning" : "text-success"}`}>
-                {deployResult.publicVerified === false ? "Deployed, public route needs attention" : "Deployed and verified"}
+            <div className={`rounded-md border p-5 ${(deployResult.privateLaunch ? !deployResult.runtimeVerified : deployResult.publicVerified === false) ? "border-warning/30 bg-warning/5" : "border-success/25 bg-success/5"}`}>
+              <h3 className={`text-sm font-medium mb-2 ${(deployResult.privateLaunch ? !deployResult.runtimeVerified : deployResult.publicVerified === false) ? "text-warning" : "text-success"}`}>
+                {deployResult.privateLaunch ? deployResult.runtimeVerified ? "Running privately" : "Private app needs attention" : deployResult.publicVerified === false ? "Deployed, public route needs attention" : "Deployed and verified"}
               </h3>
+              {deployResult.publicVerified && deployResult.publicUrl?.startsWith("https://") &&
+                <a className="gc-button gc-button-primary mb-3" href={deployResult.publicUrl} target="_blank" rel="noopener noreferrer">Open app</a>}
+              {deployResult.privateEndpoint && <p className="text-xs text-muted">On the server: <code>{deployResult.privateEndpoint}</code>. No public URL was published.</p>}
               {deployResult.error && <p className="mb-2 text-xs font-mono text-error">{deployResult.error}</p>}
               <p className="text-xs text-muted font-mono">Path: {deployResult.deployPath}</p>
               {deployResult.composeProject && <p className="text-xs text-muted font-mono mt-1">Compose project: {deployResult.composeProject}</p>}

@@ -285,7 +285,14 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
     const repositoryComposeFile = repositoryComposeMode
       ? normalizeRepositoryComposePath(allInputs.compose_file || "docker-compose.yml")
       : "docker-compose.yml";
+    const privateLaunch = body.networkAccess === "private";
     const delivery = deliveryOptions(body.delivery, branch);
+    if (privateLaunch) {
+      if (user.role !== "admin") throw new HttpError("Administrator access is required to deploy.", 403);
+      if (!repositoryComposeMode || !project || !repoUrl || delivery || creation || createDns || tunnelId || collectDomains(allInputs).length) {
+        throw new HttpError("Private launch requires repository Compose in a project with no registry delivery, domain, DNS or tunnel.", 400);
+      }
+    }
     if (delivery && (!repositoryComposeMode || !repoUrl || !project)) throw new HttpError("GitHub image delivery requires a project and repository-owned Compose configuration.", 400);
     if (delivery && user.role !== "admin") throw new HttpError("Administrator access is required to deploy.", 403);
     if (delivery && !(await githubRegistryPublicState()).configured) throw new HttpError("Connect GitHub package access in Settings → Connectors before deploying.", 409);
@@ -482,6 +489,16 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
             ? `Published port ${allInputs.public_port || "(not selected)"} does not belong to ${allInputs.public_service}. Available: ${available}.`
             : `Service ${allInputs.public_service} has no published host port. Publish it in the repository Compose file before attaching a public domain.`,
         }, { status: 400 });
+      }
+
+      if (privateLaunch) {
+        validateCreationCompose(composeContent, {
+          publicService: allInputs.public_service,
+          publicPort: allInputs.public_port,
+          generatedEnvironmentKeys: composeInspection.environment.filter(({ key }) => Object.hasOwn(envValues, key)).map(({ key }) => key),
+        });
+        allInputs.health_path = allInputs.health_path || composeInspection.suggestedHealthPath || "/";
+        if (!/^\/[a-zA-Z0-9/_\.~-]*$/.test(allInputs.health_path)) throw new HttpError("Use a verification path such as /healthz.", 400);
       }
 
       resolved = resolveTemplate(template, allInputs);
@@ -735,11 +752,11 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
       await materializeEnvFile(runtimePath, envValues, vps);
     }
 
-    if (delivery) {
+    if (delivery || privateLaunch) {
       const effective = await execOnTarget(`cd ${shQuote(runtimePath)} && docker compose -p ${shQuote(composeProject)} -f ${shQuote(repositoryComposeFile)} config`, vps);
       if (effective.code !== 0) throw new HttpError("The repository Compose configuration is invalid. Check required environment values.", 400);
       // Fail before enrollment if custom services cannot be published to a registry.
-      buildReleaseImageOverride(buildableServiceImages(effective.stdout, true), source.commitSha || "");
+      if (delivery) buildReleaseImageOverride(buildableServiceImages(effective.stdout, true), source.commitSha || "");
       for (const [service, build] of Object.entries(buildableServiceBuildInfo(effective.stdout))) {
         const context = posix.resolve(runtimePath, build.context || ".");
         const dockerfile = posix.resolve(context, build.dockerfile || "Dockerfile");
@@ -759,14 +776,16 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
     const repositoryBuild = repositoryComposeMode
       ? ` && printf '[build] Building repository services\\n' && $compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} build --pull`
       : "";
+    const nonBuildPull = privateLaunch ? " --ignore-buildable" : "";
+    const upPolicy = privateLaunch ? " --no-build --pull never" : "";
     const upResult = delivery ? { code: 0, stdout: "Image delivery prepared; runtime has not started.", stderr: "" } : await execOnTarget(
       `cd ${shQuote(runtimePath)} && compose_cmd=$(${composeCmd}) && ` +
       `if [ -z "$compose_cmd" ]; then echo "docker compose plugin or docker-compose is required" >&2; exit 127; fi && ` +
       `printf '[validate] Rendering effective Compose model\\n' && ` +
       `$compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} config >/tmp/${composeProject}.compose.yml` +
       repositoryBuild +
-      ` && printf '[pull] Resolving service images\\n' && $compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} pull` +
-      ` && printf '[deploy] Recreating complete Compose stack\\n' && $compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} up -d --remove-orphans 2>&1`,
+      ` && printf '[pull] Resolving service images\\n' && $compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} pull${nonBuildPull}` +
+      ` && printf '[deploy] Recreating complete Compose stack\\n' && $compose_cmd -p ${shQuote(composeProject)}${composeFileArgs} up -d --remove-orphans${upPolicy} 2>&1`,
       vps
     );
     if (upResult.code !== 0) {
@@ -788,13 +807,13 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
         })
       : null;
 
-    const proxyPath = template.reverse_proxy.type === "caddy"
+    const proxyPath = privateLaunch ? "" : template.reverse_proxy.type === "caddy"
       ? resolved.proxyConfigPath
         .replace("/etc/caddy/sites/app.conf", `/etc/caddy/sites/${slug}.caddy`)
         .replace(/\.conf$/, ".caddy")
       : resolved.proxyConfigPath.replace("/etc/nginx/sites-available/app", `/etc/nginx/sites-available/${slug}`);
     if (creation) await creation.assertAuthorized();
-    const proxyResult = creation
+    const proxyResult = privateLaunch ? null : creation
       ? await writeNewProxyConfig(resolved.proxyConfig, proxyPath, vps)
       : await writeProxyConfig(template.reverse_proxy.type, resolved.proxyConfig, proxyPath, vps);
 
@@ -857,16 +876,25 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
 
     const healthResults = delivery ? [] : await verifyPublicEndpoints(domains, vps, allInputs.health_path || "/");
     const verification = deploymentVerificationStatus(domains, dnsResult, healthResults);
-    const runtimeVerified = !runtimeVerification || runtimeVerification.code === 0;
-    const deployedSuccessfully = runtimeVerified && verification.publicVerified;
+    // Private services must pass an on-host HTTP check. Never follow redirects
+    // and never substitute an external URL or a management-plane route.
+    const privateEndpoint = privateLaunch ? `http://127.0.0.1:${Number(allInputs.public_port)}${allInputs.health_path}` : null;
+    const localCheck = privateEndpoint && runtimeVerification?.code === 0
+      ? await execOnTarget(`code=$(curl -sS --noproxy '*' --max-time 10 -o /dev/null -w '%{http_code}' ${shQuote(privateEndpoint)}); case "$code" in 2??) exit 0;; *) exit 1;; esac`, vps)
+      : null;
+    const localVerified = localCheck?.code === 0;
+    const runtimeVerified = (!runtimeVerification || runtimeVerification.code === 0) && (!privateLaunch || localVerified);
+    const deployedSuccessfully = runtimeVerified && (privateLaunch || verification.publicVerified);
     const routingFailed = Boolean((dnsResult as { error?: string } | null)?.error);
     const deploymentStatus = delivery ? routingFailed ? "failed" : "pending" : runtimeVerified ? verification.status : "failed";
     const runtimeError = runtimeVerified
       ? null
-      : [runtimeVerification?.stderr, runtimeVerification?.stdout].filter(Boolean).join("\n").trim()
-        || "The Compose service graph did not become operational.";
+      : privateLaunch && runtimeVerification?.code === 0
+        ? "The Compose stack started, but its private HTTP check failed. Check the service and health path."
+        : [runtimeVerification?.stderr, runtimeVerification?.stdout].filter(Boolean).join("\n").trim()
+          || "The Compose service graph did not become operational.";
     const deploymentError = runtimeError || verification.error;
-    const deploymentOutput = runtimeVerification ? { compose: upResult, runtime: runtimeVerification } : upResult;
+    const deploymentOutput = runtimeVerification ? { compose: upResult, runtime: runtimeVerification, ...(privateEndpoint ? { privateHttp: { endpoint: privateEndpoint, verified: localVerified } } : {}) } : upResult;
 
     const persisted = await persistTemplateDeployment({
       projectGroupId,
@@ -877,7 +905,7 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
       source,
       domains,
       composeYml: composeContent,
-      proxyConfig: resolved.proxyConfig,
+      proxyConfig: privateLaunch ? "" : resolved.proxyConfig,
       proxyConfigPath: proxyPath,
       proxyOutput: proxyResult,
       dnsResult,
@@ -950,7 +978,10 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
       success: deployedSuccessfully,
       deployed: true,
       status: deploymentStatus,
-      publicVerified: verification.publicVerified,
+      publicVerified: privateLaunch ? false : verification.publicVerified,
+      privateLaunch,
+      privateEndpoint,
+      publicUrl: !privateLaunch && deployedSuccessfully && domains[0] ? `https://${domains[0]}` : null,
       runtimeVerified,
       error: deploymentError,
       ...persisted,
@@ -964,14 +995,14 @@ export async function launchTemplateDeployment(user: { id: number; role: string 
       proxy: proxyResult,
       health: healthResults,
       composeYml: composeContent,
-      proxyConfig: resolved.proxyConfig,
+      proxyConfig: privateLaunch ? "" : resolved.proxyConfig,
       proxyConfigPath: proxyPath,
       manifest,
       source,
       tunnelId: selectedTunnel?.tunnelId || requestedTunnelId || null,
       enrolled: true,
       message: deployedSuccessfully
-        ? `Deployed and publicly verified ${slug}${domains.length ? ` at ${domains.map((d) => `https://${d}`).join(", ")}` : ""}.`
+        ? privateLaunch ? "Running privately. The app responded on the server." : `Deployed and publicly verified ${slug}${domains.length ? ` at ${domains.map((d) => `https://${d}`).join(", ")}` : ""}.`
         : runtimeError
           ? `Deployed ${slug}, but the complete Compose service graph is not operational: ${runtimeError}`
           : `Deployed ${slug} to the host, but its public endpoint is not reachable yet.`,
