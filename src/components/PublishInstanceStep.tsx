@@ -84,6 +84,11 @@ export default function PublishInstanceStep({
   }, []);
 
   const hasTemporaryAccess = status?.mode === "quick_tunnel" && Boolean(status.publicUrl);
+  // Reaching this authenticated screen at the current, saved HTTPS origin
+  // is enough to continue setup. It is not a new publishing verification.
+  const usingTemporaryAccess = hasTemporaryAccess && method === "quick_tunnel" &&
+    typeof window !== "undefined" && window.location.protocol === "https:" &&
+    status?.publicUrl?.replace(/\/$/, "") === window.location.origin;
 
   async function publish() {
     if (method === "quick_tunnel" && hasTemporaryAccess) {
@@ -193,7 +198,7 @@ export default function PublishInstanceStep({
           active={method === "quick_tunnel"}
           icon={<ShieldCheck className="h-4 w-4" />}
           title={hasTemporaryAccess ? "Temporary HTTPS is already set up" : "No domain yet"}
-          detail={hasTemporaryAccess ? "Use your existing link. Verify it below, or configure a permanent domain." : "Temporary public HTTPS for setup. Configure a permanent domain for ongoing access."}
+          detail={usingTemporaryAccess ? "You’re already using this setup link. You can add a permanent address later." : hasTemporaryAccess ? "Use your existing link. Verify it below, or configure a permanent domain." : "Temporary public HTTPS for setup. Configure a permanent domain for ongoing access."}
           onClick={() => setMethod("quick_tunnel")}
         />
         </>}
@@ -367,7 +372,7 @@ export default function PublishInstanceStep({
       <button
         type="button"
         onClick={onComplete}
-        disabled={working || !verification?.ok}
+        disabled={working || (!verification?.ok && !usingTemporaryAccess)}
         className="w-full rounded-md border border-accent/30 bg-accent/10 py-3 text-sm font-mono text-accent hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
       >
         Continue to server scan →

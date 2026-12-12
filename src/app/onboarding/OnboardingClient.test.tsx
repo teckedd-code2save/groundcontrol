@@ -1,3 +1,4 @@
+// @vitest-environment-options {"url":"https://temporary.example.test/onboarding"}
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -11,6 +12,7 @@ let root: Root;
 let container: HTMLDivElement;
 const verify = vi.fn();
 const probe = vi.fn();
+let temporaryAccess = false;
 const scan = {
   layout: { dockerAvailable: true, dockerReady: true, dockerStatus: "ready", osName: "Alpine Linux", osFamily: "alpine" },
   containers: [{ name: "my-web-app", image: "example/web:1", status: "Up 2 minutes" }, { name: "my-database", image: "postgres:17" }],
@@ -19,6 +21,7 @@ const scan = {
 const json = (body: unknown, ok = true) => ({ ok, json: async () => body });
 
 beforeEach(() => {
+  temporaryAccess = false;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState({}, "", "/onboarding");
   container = document.createElement("div"); document.body.append(container);
@@ -28,7 +31,7 @@ beforeEach(() => {
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
     if (url === "/api/vps") return json([{ id: 1, name: "Local Docker workspace", isLocal: true, isActive: true }]);
     if (url === "/api/instance/publish" && options?.method === "POST") return verify(JSON.parse(String(options.body)));
-    if (url === "/api/instance/publish") return json({ localDesktop: false, mode: "private" });
+    if (url === "/api/instance/publish") return json(temporaryAccess ? { localDesktop: false, mode: "quick_tunnel", publicUrl: window.location.origin } : { localDesktop: false, mode: "private" });
     if (url === "/api/onboarding/probe") return probe();
     throw new Error(`Unexpected request: ${url}`);
   }));
@@ -120,4 +123,26 @@ it("shows elapsed scan time without inventing completed stages, then resets on r
     expect(container.textContent).toContain("Elapsed: 0s");
     expect(container.textContent).not.toContain("Still waiting");
   } finally { vi.useRealTimers(); }
+});
+
+it("routes a ready Linux server directly into project setup without AI", async () => {
+  temporaryAccess = true;
+  await render(false);
+  await click("Continue to server scan");
+  const start = container.querySelector('a[href="/projects?start=deploy"]');
+  expect(start?.textContent).toBe("Deploy your first app");
+  expect(container.textContent).toContain("Server scan details");
+  expect(container.querySelector("input")).toBeNull();
+});
+
+it("does not advertise launching when the server scan cannot verify Docker", async () => {
+  probe.mockResolvedValueOnce(json({ ...scan, layout: { ...scan.layout, dockerReady: false, dockerStatus: "missing" } }));
+  temporaryAccess = true;
+  await render(false);
+  await click("Continue to server scan");
+  expect(container.textContent).toContain("Docker is missing");
+  expect(container.querySelector('a[href="/projects?start=deploy"]')).toBeNull();
+  expect(container.querySelector('a[href="/services?tab=bootstrap"]')).not.toBeNull();
+  await click("Retry scan");
+  expect(container.querySelector('a[href="/projects?start=deploy"]')).not.toBeNull();
 });

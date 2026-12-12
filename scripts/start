@@ -57,12 +57,9 @@ ui_next_steps() {
     printf '  2. Connect an existing Docker app in Projects. Keep Docker running.\n'
     printf '  Server-only tools (such as Caddy) belong on a Linux server connection.\n'
   else
-    printf '  1. Finish the server scan in onboarding.\n'
-    printf '  2. Open Services → Install to finish required tooling.\n'
-    printf '  Git sources need Git; routed templates need a proxy; static builds need build tools.\n'
-    printf '  Install only what your workload needs.\n'
+    printf '  1. Open the link and finish the server scan.\n'
+    printf '  2. Choose Deploy your first app. GroundControl checks what the app needs before launch.\n'
   fi
-  printf '\nAccess is checked, not that an application is ready to deploy.\n'
 }
 
 fail() { printf '\nGroundControl: %s\n' "$*" >&2; exit 1; }

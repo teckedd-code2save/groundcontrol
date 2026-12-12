@@ -1,5 +1,6 @@
 "use client";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
 import { ArrowLeft, ArrowUpRight, FolderGit2, Plus, Settings2, Unlink } from "lucide-react";
 import { ModalSurface } from "./ModalSurface";
@@ -14,12 +15,13 @@ async function request(url: string, options?: RequestInit) {
   const response = await fetch(url, options); const data = await response.json();
   if (!response.ok) throw new Error(data.error || "Could not save this change."); return data;
 }
-export function ProjectGroupsPanel({ projectSlug }: { projectSlug?: string }) {
+export function ProjectGroupsPanel({ projectSlug, startDeployment = false }: { projectSlug?: string; startDeployment?: boolean }) {
+  const router = useRouter();
   const [projects, setProjects] = useState<Project[]>([]);
   const [ungrouped, setUngrouped] = useState<ProjectDeployment[]>([]);
   const [connection, setConnection] = useState<{ localDesktop?: boolean; hostId?: number | null; hostName?: string }>({});
   const [loading, setLoading] = useState(true);
-  const [addProjectOpen, setAddProjectOpen] = useState(false);
+  const [addProjectOpen, setAddProjectOpen] = useState(startDeployment);
   const [folder, setFolder] = useState<Project | "new" | null>(null);
   const [addDeployment, setAddDeployment] = useState<Project | null>(null);
   const [edit, setEdit] = useState<Project | "new" | null>(null);
@@ -78,7 +80,7 @@ export function ProjectGroupsPanel({ projectSlug }: { projectSlug?: string }) {
       </section>
       <section className="min-w-0 border border-border bg-card p-5"><h2 className="text-base font-medium">Deployments</h2><p className="mt-2 text-xs leading-relaxed text-muted">Instances of {active.name}, each with its own environment, host, configuration, and release history.</p>{active.deployments.length ? renderDeployments(active.deployments, active.id) : <div className="mt-5 border border-dashed border-border p-6"><h3 className="text-sm font-medium">Your project is ready for its first deployment</h3><p className="mt-2 text-xs leading-relaxed text-muted">Connect an app that’s already running, or launch a new instance.</p><button className="gc-button gc-button-primary mt-4" onClick={() => setAddDeployment(active)}><Plus size={14} />Add deployment</button></div>}</section>
     </div>}
-    {addProjectOpen && <AddProjectFlow {...connection} onClose={closeAddProject} onEmpty={() => { setAddProjectOpen(false); openEdit("new"); }} onAdded={async (name) => { await load(); setMessage(`${name} added. Open the project to add a deployment.`); }} />}
+    {addProjectOpen && <AddProjectFlow {...connection} onClose={closeAddProject} onEmpty={() => { setAddProjectOpen(false); openEdit("new"); }} onAdded={async (name, added) => { if (startDeployment && added) { router.push(`/projects/${added.slug}`); return; } await load(); setMessage(`${name} added. Open the project to add a deployment.`); }} />}
     {folder && <AddProjectFolder {...connection} projectId={folder === "new" ? undefined : folder.id} projectName={folder === "new" ? undefined : folder.name} onClose={closeFolder} onAdded={async (name) => { await load(); setMessage(`${name} source saved. No deployment has been started.`); }} />}
     {addDeployment && <AddProjectDeployment project={addDeployment} connection={connection} deployments={[...ungrouped, ...projects.filter((p) => p.id !== addDeployment.id).flatMap((p) => p.deployments.map((d) => ({ ...d, projectName: p.name })))]} onClose={closeDeployment} onAdded={async () => { await load(); setMessage("Deployment connected to project."); }} />}
     <ModalSurface open={!!edit} onClose={closeEdit} title={edit === "new" ? "New project" : "Project settings"} description="Name the app or product. Purpose and source repository are optional; creating a project does not start or change an app.">

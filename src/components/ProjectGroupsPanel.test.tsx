@@ -2,6 +2,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { ProjectGroupsPanel } from "./ProjectGroupsPanel";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn() }) }));
 let root: Root; let container: HTMLDivElement;
 const mutations: unknown[] = [];
 beforeEach(() => {
@@ -52,5 +53,11 @@ it("offers enrollment without requiring source from an empty workspace", async (
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Organize an existing app");
   await click("Start without source code");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("creating a project does not start or change an app");
+  expect(mutations).toEqual([]);
+});
+
+it("opens the project source picker from the first deployment shortcut", async () => {
+  await act(async () => root.render(<ProjectGroupsPanel startDeployment />));
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Import from GitHub");
   expect(mutations).toEqual([]);
 });

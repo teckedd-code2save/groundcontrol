@@ -151,10 +151,8 @@ else
 fi
 
 finish_setup_guidance() {
-  log "Next: claim/sign in, then finish the server scan in onboarding."
-  log "Open Services → Install on the selected server to check and finish required tooling."
-  log "Git sources need Git; routed templates need their proxy (for example Caddy); static builds need their build tools. Install only what your workload needs."
-  log "Docker and Compose checks cover GroundControl setup, not application readiness. No optional workload tools were installed by this step."
+  log "Next: open the setup or sign-in link and finish the server scan."
+  log "Choose Deploy your first app. GroundControl checks what the app needs before launch."
 }
 
 prepare_owner_access() {
