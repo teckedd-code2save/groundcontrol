@@ -1,0 +1,50 @@
+name: Compose release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: compose-release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test-publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Build both images
+        run: docker compose build --build-arg "REVISION=$GITHUB_SHA"
+      - name: Test the stack
+        run: |
+          docker compose up -d --no-build --pull never --wait --wait-timeout 90
+          bash scripts/smoke.sh
+      - name: Publish the tested images to GHCR
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          images="$(docker compose config --images)"
+          [[ "$(wc -l <<< "$images" | tr -d ' ')" == 2 ]]
+          while IFS= read -r image; do
+            image="${image%:latest}"
+            [[ "$image" == ghcr.io/"${GITHUB_REPOSITORY_OWNER,,}"/* ]]
+            [[ "$(docker image inspect "$image" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')" == "$GITHUB_SHA" ]]
+            docker tag "$image" "$image:$GITHUB_SHA"
+            docker push "$image:$GITHUB_SHA"
+          done <<< "$images"
+      - name: Show container logs on failure
+        if: failure()
+        run: docker compose logs --no-color
+      - name: Remove CI containers
+        if: always()
+        run: docker compose down

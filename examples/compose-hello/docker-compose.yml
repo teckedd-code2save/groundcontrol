@@ -1,0 +1,30 @@
+services:
+  web:
+    image: ghcr.io/your-owner/gc-hello-web
+    build:
+      context: .
+      args:
+        SERVICE: web
+    environment:
+      API_URL: http://api:3001
+    ports:
+      - "127.0.0.1:8088:3000"
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+  api:
+    image: ghcr.io/your-owner/gc-hello-api
+    build:
+      context: .
+      args:
+        SERVICE: api
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
