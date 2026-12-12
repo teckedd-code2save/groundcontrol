@@ -1,5 +1,6 @@
 "use client";
 
+import { GithubDeliveryPanel } from "./GithubDeliveryPanel";
 import { DeploymentDomainPanel } from "./DeploymentDomainPanel";
 import { SourceProjectDetail } from "./SourceProjectDetail";
 import type { SourceProject } from "@/lib/source-discovery";
@@ -78,6 +79,7 @@ type DeploymentDetailRecord = {
   repoUrl?: string | null;
   repositoryIdentity?: (GithubRepositoryOption & { source: string }) | null;
   deployedCommit?: string | null;
+  hasGithubDelivery?: boolean;
   domain?: string | null;
   publicUrl?: string | null;
   sourceRepair?: {
@@ -691,6 +693,7 @@ export default function DeploymentDetail({
                   )}
                 </div>
               </section>
+              {deployment.hasGithubDelivery && <GithubDeliveryPanel key={deployment.slug} slug={deployment.slug} />}
               {redeployStatus !== "idle"
                 ? <DeploymentProgress
                     status={redeployStatus}
