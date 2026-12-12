@@ -1,3 +1,4 @@
+import { enforceOffHostBuild, readDelivery } from "@/lib/github-delivery";
 import { agentOperationTarget, assertAgentProject } from "@/lib/agent-operation-target";
 import { jsonObject } from "@/lib/agent-runtime-capabilities";
 import { NextRequest, NextResponse } from "next/server";
@@ -370,6 +371,7 @@ export async function POST(req: NextRequest) {
         ],
       },
     });
+    let buildPolicy = readDelivery(agentTarget?.deployment.metadataJson);
     let recordedProject = agentTarget ? jsonObject(agentTarget.deployment.metadataJson).composeProject : null;
     if (!agentTarget && project) {
       const enrolled = await prisma.enrolledDeployment.findUnique({ where: { legacyProjectId: project.id } });
@@ -378,8 +380,12 @@ export async function POST(req: NextRequest) {
           throw new HttpError("Link the existing services from this deployment's Manage tab before redeploying. This preserves the current database volume.", 409);
         }
         recordedProject = jsonObject(enrolled.metadataJson).composeProject;
+        buildPolicy = readDelivery(enrolled.metadataJson);
       }
     }
+    const offHost = Boolean(buildPolicy && buildPolicy.executor !== "agent");
+    if (isSourceDeploy) enforceOffHostBuild(buildPolicy, "deployment.source.deploy", {});
+    const buildFlag = offHost ? " --no-build" : "";
     const recentReleaseUrls = project
       ? await prisma.deployment.findMany({
           where: { projectId: project.id },
@@ -408,8 +414,8 @@ export async function POST(req: NextRequest) {
         action === "restart"
           ? `restart${serviceArgs ? ` ${serviceArgs}` : ""}`
           : action === "recreate"
-            ? `up -d --force-recreate${serviceArgs ? ` ${serviceArgs}` : ""}`
-            : `up -d${serviceArgs ? ` ${serviceArgs}` : ""}`;
+            ? `up -d --force-recreate${buildFlag}${serviceArgs ? ` ${serviceArgs}` : ""}`
+            : `up -d${buildFlag}${serviceArgs ? ` ${serviceArgs}` : ""}`;
 
       let result: { stdout: string; stderr: string; code: number };
       const baseComposeCmd = await getDockerComposeCommand(vps, execOnWorkloadTarget);
@@ -625,7 +631,7 @@ export async function POST(req: NextRequest) {
     }
 
     redeployPhase = "recreate";
-    const deployArgs = `up -d --remove-orphans --force-recreate${agentTarget?.operation.type === "deployment.release" ? " --no-build" : ""}${serviceArgs ? ` ${serviceArgs}` : ""}`;
+    const deployArgs = `up -d --remove-orphans --force-recreate${offHost || agentTarget?.operation.type === "deployment.release" ? " --no-build" : ""}${serviceArgs ? ` ${serviceArgs}` : ""}`;
     let result: { stdout: string; stderr: string; code: number };
     let detached = false;
     const verifyImages = buildRuntimeImageVerificationCommand(composeCmd, composeFile, expectedImages);

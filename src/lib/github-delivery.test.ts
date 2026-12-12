@@ -54,3 +54,14 @@ it("uses the linked repository default branch when an agent omits the branch", a
  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ sha }))));
  try { expect(await githubBranchHead(9)).toBe(sha); expect(fetch).toHaveBeenCalledWith("https://api.github.com/repos/team/portal/commits/master", expect.anything()); } finally { vi.unstubAllGlobals(); }
 });
+
+it("refuses to run a mismatched or on-host build when off-host delivery is saved", async () => {
+  const { enforceOffHostBuild, deliveryBuilder } = await import("./github-delivery");
+  const actions = { executor: "actions", branch: "main", workflowName: "Publish", autoDeploy: true } as const;
+  const sandbox = { ...actions, executor: "docker-agentic" } as const;
+  expect(() => enforceOffHostBuild(actions, "deployment.source.deploy", {})).toThrow(/builds on the host/);
+  expect(() => enforceOffHostBuild(actions, "deployment.build_publish", { branch: "main", builder: "buildkit" })).toThrow(/saved off-host/);
+  expect(() => enforceOffHostBuild(actions, "deployment.build_publish", { branch: "main", verifyPublished: true, actionsWorkflowName: "Publish" })).not.toThrow();
+  expect(() => enforceOffHostBuild(sandbox, "deployment.build_publish", { branch: "main", builder: "buildkit" })).toThrow(/saved off-host/);
+  expect(() => enforceOffHostBuild(sandbox, "deployment.build_publish", { branch: "main", builder: deliveryBuilder(sandbox) })).not.toThrow();
+});

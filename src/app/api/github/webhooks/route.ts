@@ -1,4 +1,4 @@
-import { deliveryCommit, githubBranchHead, readDelivery } from "@/lib/github-delivery";
+import { deliveryBuilder, deliveryCommit, githubBranchHead, readDelivery } from "@/lib/github-delivery";
 import { jsonObject, runtimeIdentity } from "@/lib/agent-runtime-capabilities";
 import { NextRequest, NextResponse } from "next/server";
 import { decryptMaybe } from "@/lib/crypto";
@@ -117,14 +117,26 @@ async function queueGithubAutoDeploys(deliveryId: string, event: string, payload
       if (!grant) throw new Error(`GitHub delivery for ${deployment.slug} needs its owner-approved workflow grant.`);
       const key = `github-images:${deployment.id}:${sha}:${deliveryId}`;
       const operation = await prisma.$transaction(async (tx) => {
-        await tx.enrolledDeployment.update({ where: { id: deployment.id }, data: { metadataJson: JSON.stringify({ ...jsonObject(deployment.metadataJson), githubDelivery: { ...delivery, requestedSha: sha } }) } });
+        const current = await tx.enrolledDeployment.findUnique({
+          where: { id: deployment.id }, select: { metadataJson: true, managementMode: true },
+        });
+        const currentPolicy = readDelivery(current?.metadataJson);
+        if (!current || current.managementMode !== "managed" || !currentPolicy?.autoDeploy
+          || currentPolicy.executor !== delivery.executor || currentPolicy.branch !== delivery.branch
+          || currentPolicy.workflowName !== delivery.workflowName || currentPolicy.grantId !== delivery.grantId) return null;
+        // Keep the latest metadata and do not let a webhook overwrite a recently edited policy.
+        const changed = await tx.enrolledDeployment.updateMany({
+          where: { id: deployment.id, metadataJson: current.metadataJson },
+          data: { metadataJson: JSON.stringify({ ...jsonObject(current.metadataJson), githubDelivery: { ...currentPolicy, requestedSha: sha } }) },
+        });
+        if (!changed.count) return null;
         return tx.agentOperation.upsert({
           where: { grantId_idempotencyKey: { grantId: grant.id, idempotencyKey: key } }, update: {},
-          create: { grantId: grant.id, deploymentId: deployment.id, type: "deployment.build_publish", idempotencyKey: key, inputJson: JSON.stringify({ branch: delivery.branch, commitSha: sha, builder: "buildkit", verifyPublished: delivery.executor === "actions", actionsWorkflowName: delivery.workflowName, releaseAfterBuild: true, runtimeIdentity: runtimeIdentity(deployment), reason: `GitHub ${event} on ${delivery.branch}` }) },
+          create: { grantId: grant.id, deploymentId: deployment.id, type: "deployment.build_publish", idempotencyKey: key, inputJson: JSON.stringify({ branch: delivery.branch, commitSha: sha, builder: deliveryBuilder(delivery), verifyPublished: delivery.executor === "actions", actionsWorkflowName: delivery.workflowName, releaseAfterBuild: true, runtimeIdentity: runtimeIdentity(deployment), reason: `GitHub ${event} on ${delivery.branch}` }) },
           select: { id: true },
         });
       });
-      queued.push({ deploymentId: deployment.id, operationId: operation.id, commitSha: sha });
+      if (operation) queued.push({ deploymentId: deployment.id, operationId: operation.id, commitSha: sha });
       continue;
     }
     if (event !== "push" || !branch || !payload.after || /^0+$/.test(payload.after)) continue;

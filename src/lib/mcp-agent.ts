@@ -1,3 +1,4 @@
+import { enforceOffHostBuild, publicBuildPolicy, readDelivery } from "./github-delivery";
 import { creationOptions, inspectCreationSpec, normalizeCreationSpec, assertCreationGrant, queueCreation } from "./agent-creation";
 import { runtimeCapabilities, runtimeIdentity, requireRuntimeOperation, jsonObject } from "./agent-runtime-capabilities";
 import { runtimeHealth, probePublicUrl, overallHealth } from "./agent-health";
@@ -155,6 +156,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
             source: { type: "object", additionalProperties: true },
             publicUrl: { anyOf: [{ type: "string" }, { type: "null" }] },
             capabilities: { type: "object", additionalProperties: true },
+            buildSettings: { anyOf: [{ type: "object", additionalProperties: true }, { type: "null" }] },
             recentReleases: { type: "array", items: { type: "object", additionalProperties: true } },
             updatedAt: { type: "string" },
           },
@@ -422,7 +424,7 @@ const TOOL_DEFINITIONS: ToolDefinition[] = [
         commitSha: { type: "string", minLength: 40, maxLength: 64, description: "Exact 40-64 character commit SHA to build and publish." },
         branch: { type: "string", minLength: 1, maxLength: 200, description: "Optional GitHub branch to fetch the SHA from. Defaults to the linked repository default branch." },
         services: { type: "array", items: { type: "string" }, description: "Optional subset of buildable services to build. Defaults to all buildable services." },
-        builder: { type: "string", enum: ["local", "buildkit", "docker-agentic"], description: "Build executor. buildkit (default) uses an isolated, resource-capped BuildKit builder on the host; docker-agentic builds in an ephemeral Docker Agentic Platform sandbox (fully off-host, amd64); local builds directly on the host (dev only)." },
+        builder: { type: "string", enum: ["local", "buildkit", "docker-agentic"], description: "Build executor. Omit to follow the saved build settings. For deployments without saved settings, buildkit uses an isolated, resource-capped builder on the host; docker-agentic builds in an ephemeral Docker Agentic Platform sandbox (fully off-host, amd64); local builds directly on the host (dev only)." },
         releaseAfterBuild: { type: "boolean", description: "After a successful build, automatically release its verified digests to this approved deployment, including a prepared first deployment." },
         verifyPublished: { type: "boolean", description: "Use images already published by a successful GitHub Actions workflow instead of building again. Requires actionsWorkflowName." },
         actionsWorkflowName: { type: "string", maxLength: 150, description: "Exact name of the successful Actions workflow for this commit." },
@@ -606,6 +608,7 @@ function safeDeployment(deployment: Awaited<ReturnType<typeof allowedDeployment>
       revision: latest?.commitSha || null,
     },
     publicUrl: latest?.publicUrl || latest?.previewUrl || manualPublicUrl || (deployment.legacyProject?.domain ? `https://${deployment.legacyProject.domain}` : null),
+    buildSettings: publicBuildPolicy(readDelivery(deployment.metadataJson)),
     recentReleases: deployment.legacyProject?.deployments || [],
     updatedAt: deployment.updatedAt,
   };
@@ -716,6 +719,7 @@ export async function executeAgentTool(
 
   if (name === "deployment.source.deploy") {
     const deployment = await allowedDeployment(context, args.deployment);
+    enforceOffHostBuild(readDelivery(deployment.metadataJson), name, {});
     const idempotencyKey = String(args.idempotencyKey || "").trim();
     if (idempotencyKey.length < 8 || idempotencyKey.length > 160) {
       throw new Error("idempotencyKey must be between 8 and 160 characters");
@@ -749,22 +753,26 @@ export async function executeAgentTool(
     const services = Array.isArray(args.services)
       ? args.services.map((service: unknown) => String(service)).filter(Boolean)
       : undefined;
-    return enqueueOperation(context, deployment, name, idempotencyKey, {
+    const policy = readDelivery(deployment.metadataJson);
+    const offHost = policy && policy.executor !== "agent";
+    const input = {
       commitSha,
-      branch: branch || undefined,
+      branch: branch || (offHost ? policy.branch : undefined),
       services,
-      builder: args.builder === "docker-agentic"
+      builder: (args.builder === undefined && policy?.executor === "docker-agentic") || args.builder === "docker-agentic"
         ? "docker-agentic"
         : args.builder === "local"
           ? "local"
           : "buildkit",
       releaseAfterBuild: args.releaseAfterBuild === true,
-      verifyPublished: args.verifyPublished === true,
-      actionsWorkflowName: typeof args.actionsWorkflowName === "string" ? args.actionsWorkflowName.trim().slice(0, 150) : undefined,
+      verifyPublished: args.verifyPublished === undefined ? policy?.executor === "actions" : args.verifyPublished === true,
+      actionsWorkflowName: typeof args.actionsWorkflowName === "string" ? args.actionsWorkflowName.trim().slice(0, 150) : policy?.executor === "actions" ? policy.workflowName : undefined,
       runTests: args.runTests === true,
       testCommand: typeof args.testCommand === "string" ? args.testCommand.trim() : undefined,
       reason: String(args.reason || "").trim().slice(0, 500),
-    });
+    };
+    enforceOffHostBuild(policy, name, input);
+    return enqueueOperation(context, deployment, name, idempotencyKey, input);
   }
 
   if (name === "deployment.release") {
