@@ -10,6 +10,7 @@ export type GithubManifestState = {
   userId: number;
   publicUrl: string;
   nonce: string;
+  returnTo?: "project-import";
 };
 
 export type GithubAppCredentials = {

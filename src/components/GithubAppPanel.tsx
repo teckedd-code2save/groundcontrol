@@ -89,7 +89,7 @@ const EMPTY_STATE: GithubAppState = {
   installations: [],
 };
 
-export default function GithubAppPanel() {
+export default function GithubAppPanel({ projectImport = false, onRepositoryAccessReady }: { projectImport?: boolean; onRepositoryAccessReady?: () => void } = {}) {
   const [state, setState] = useState<GithubAppState>(EMPTY_STATE);
   const [registry, setRegistry] = useState<RegistryState>(EMPTY_REGISTRY);
   const [publicUrl, setPublicUrl] = useState("");
@@ -130,12 +130,12 @@ export default function GithubAppPanel() {
     if (params.get("github") === "app-created") {
       setMessage({
         tone: "success",
-        text: "GitHub is connected. Choose Connect Repo to grant repository access.",
+        text: projectImport ? "GitHub App created. Choose which repositories it can access." : "GitHub is connected. Choose Connect Repo to grant repository access.",
       });
     }
     const callbackError = params.get("github_error");
     if (callbackError) setMessage({ tone: "error", text: callbackError });
-  }, [load]);
+  }, [load, projectImport]);
 
   const repositoryCount = useMemo(
     () => state.installations.reduce((total, installation) => total + installation.repositories.length, 0),
@@ -156,7 +156,7 @@ export default function GithubAppPanel() {
       const response = await fetch("/api/github/app/manifest", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ publicUrl }),
+        body: JSON.stringify({ publicUrl, ...(projectImport ? { returnTo: "project-import" } : {}) }),
       });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not start GitHub setup");
@@ -186,6 +186,7 @@ export default function GithubAppPanel() {
       if (!response.ok) throw new Error(data.error || "Repository sync failed");
       await load();
       setMessage({ tone: "success", text: "GitHub repository access refreshed." });
+      onRepositoryAccessReady?.();
     } catch (error) {
       setMessage({ tone: "error", text: error instanceof Error ? error.message : "Repository sync failed" });
     } finally {
@@ -268,15 +269,15 @@ export default function GithubAppPanel() {
               rel="noreferrer"
               className="gc-button gc-button-primary text-[10px]"
             >
-              Connect Repo <ExternalLink className="h-3 w-3" />
+              {projectImport ? "Choose repositories on GitHub" : "Connect Repo"} <ExternalLink className="h-3 w-3" />
             </a>
             <button type="button" onClick={syncRepositories} disabled={operation !== null} className="gc-button gc-button-secondary text-[10px]">
               <RefreshCw className={`h-3 w-3 ${operation === "sync" ? "animate-spin" : ""}`} />
-              Sync
+              {projectImport ? "Refresh repository list" : "Sync"}
             </button>
-            <button type="button" onClick={disconnect} disabled={operation !== null} className="gc-button gc-button-quiet text-[10px] text-error">
+            {!projectImport && <button type="button" onClick={disconnect} disabled={operation !== null} className="gc-button gc-button-quiet text-[10px] text-error">
               <Unplug className="h-3 w-3" /> Disconnect
-            </button>
+            </button>}
           </div>
         )}
       </div>
@@ -312,6 +313,8 @@ export default function GithubAppPanel() {
             {operation === "create" ? "Opening GitHub…" : "Connect GitHub"}
           </button>
         </div>
+      ) : projectImport ? (
+        <p className="p-5 text-sm text-muted">Grant access to the repositories you want on GitHub, then refresh the repository list here.</p>
       ) : (
         <>
           <div className="grid border-b border-border sm:grid-cols-4">
