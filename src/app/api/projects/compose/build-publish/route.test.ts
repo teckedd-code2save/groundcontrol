@@ -1,11 +1,11 @@
 // @vitest-environment node
 import { beforeEach, expect, it, vi } from "vitest";
 import { NextRequest } from "next/server";
-const { execute, auth, actions } = vi.hoisted(() => ({ execute: vi.fn(), auth: vi.fn(), actions: vi.fn() }));
-vi.mock("@/lib/github-delivery", () => ({ verifyActionsBuild: actions }));
+const { execute, auth, actions, deployment } = vi.hoisted(() => ({ execute: vi.fn(), auth: vi.fn(), actions: vi.fn(), deployment: vi.fn() }));
+vi.mock("@/lib/github-delivery", async original => ({ ...await original<object>(), verifyActionsBuild: actions }));
 vi.mock("@/lib/auth", () => ({ requireAuth: auth }));
 vi.mock("@/lib/host-exec", () => ({ execOnWorkloadTarget: execute }));
-vi.mock("@/lib/prisma", () => ({ prisma: { project: { findFirst: async () => ({ id: 1 }) }, enrolledDeployment: { findFirst: async () => ({ id: 2, managementMode: "managed" }) } } }));
+vi.mock("@/lib/prisma", () => ({ prisma: { project: { findFirst: async () => ({ id: 1 }) }, enrolledDeployment: { findFirst: deployment } } }));
 vi.mock("@/lib/github-registry", () => ({ ensureGithubRegistryLogin: async () => ({ configured: true }) }));
 vi.mock("@/lib/github-source-deploy", () => ({ syncGithubDeploymentSource: async () => ({ commitSha: "a".repeat(40) }) }));
 vi.mock("@/lib/vps", async (original) => ({ ...await original<object>(), getActiveVps: async () => ({ isLocal: true }), resolveComposeProjectPath: async () => ({ projectPath: "/opt/proof" }), resolveComposeFile: async () => "/opt/proof/compose.yml", getDockerComposeCommand: async () => "docker compose" }));
@@ -15,6 +15,7 @@ const digest = "b".repeat(64);
 const request = (runTests = false) => new NextRequest("http://localhost/api/projects/compose/build-publish", { method: "POST", body: JSON.stringify({ projectSlug: "proof", commitSha: sha, builder: "buildkit", services: ["api", "web"], runTests, testCommand: "test -f /proof" }) });
 
 beforeEach(() => {
+  deployment.mockReset().mockResolvedValue({ id: 2, managementMode: "managed" });
   auth.mockReset(); execute.mockReset(); actions.mockReset(); actions.mockResolvedValue({ workflowRunId: 42, workflowName: "Build & Publish" });
   execute.mockImplementation(async (command: string) => {
     if (command.includes('"$@" config')) return { code: 0, stdout: "services:\n  api:\n    build: .\n    image: ghcr.io/org/api:old\n    environment:\n      PASSWORD: keep-private\n  web:\n    build: .\n    image: ghcr.io/org/web:old\n", stderr: "" };
@@ -73,4 +74,14 @@ it("rejects a published tag whose OCI revision is a different commit", async () 
 it("does not pull or build images when the Actions workflow has not succeeded", async () => {
  actions.mockRejectedValue(new Error("Workflow failed")); const response = await POST(actionsRequest()); expect(response.status).not.toBe(200);
  expect(execute.mock.calls.some(([command]) => /gc_digest=|buildx bake|docker build/.test(command))).toBe(false);
+});
+
+it("never runs host commands for a direct on-host build against a saved Actions policy", async () => {
+  deployment.mockResolvedValueOnce({ id: 2, managementMode: "managed", metadataJson: JSON.stringify({
+    githubDelivery: { executor: "actions", branch: "main", workflowName: "Build & Publish", autoDeploy: false },
+  }) });
+  const response = await POST(request());
+  expect(response.status).toBe(409);
+  expect((await response.json()).error).toContain("off-host build settings");
+  expect(execute).not.toHaveBeenCalled();
 });
