@@ -154,17 +154,18 @@ test('unavailable emulation leaves no generated keys and reports the next action
 });
 
 
-test('setup directs users to finish workload prerequisites without claiming deployment readiness',()=>{
+test('setup gives each mode a concrete next step without claiming application readiness',()=>{
   const local=run(['--local']);
   assert.equal(local.status,0,local.stderr);
   assert.match(local.stdout,/finish the workspace check in onboarding/);
   assert.match(local.stdout,/Server-only tools.*Linux server connection/);
-  assert.match(local.stdout,/not that an application is ready to deploy/);
+  assert.match(local.stdout,/Connect an existing Docker app in Projects/);
+  assert.doesNotMatch(local.stdout,/Deploy your first app/);
   const remote=run(['--remote','test-server']);
-  assert.match(remote.stdout,/Services → Install/);
-  assert.match(remote.stdout,/Git sources need Git/);
-  assert.match(remote.stdout,/Install only what your workload needs/);
-  assert.doesNotMatch(remote.stdout,/GroundControl is ready/);
+  assert.equal(remote.status,0,remote.stderr);
+  assert.match(remote.stdout,/Open the link and finish the server scan/);
+  assert.match(remote.stdout,/Deploy your first app/);
+  assert.doesNotMatch(remote.stdout,/application is ready|Services → Install/);
 });
 
 test('stopped local Docker reports recovery before credentials or launch',()=>{
@@ -182,8 +183,8 @@ test('installer next steps preserve machine-readable stdout in JSON mode',()=>{
   const r=spawnSync('bash',['-c',`JSON_MODE=1\n${log}\n${guidance}\nfinish_setup_guidance\nprintf '{"stage":"claim_required"}\\n'`],{encoding:'utf8'});
   assert.equal(r.status,0,r.stderr);
   assert.deepEqual(JSON.parse(r.stdout),{stage:'claim_required'});
-  assert.match(r.stderr,/Services → Install/);
-  assert.match(r.stderr,/No optional workload tools were installed/);
+  assert.match(r.stderr,/finish the server scan/);
+  assert.match(r.stderr,/Deploy your first app/);
   assert.match(source,/Install the Docker Compose plugin.*verify docker compose version/);
   assert.equal((source.match(/^ +finish_setup_guidance$|^finish_setup_guidance$/gm)||[]).length,4);
 });

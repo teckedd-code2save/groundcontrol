@@ -1,19 +1,12 @@
 "use client";
 
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AmbientShader } from "@/components/AmbientShader";
 import PublishInstanceStep from "@/components/PublishInstanceStep";
 import LocalWorkspaceSetup from "@/components/LocalWorkspaceSetup";
 import LocalWorkspaceReview, { type WorkspaceScan } from "@/components/LocalWorkspaceReview";
-
-interface Message {
-  role: "system" | "user" | "assistant";
-  content: string;
-  _id?: string;
-  questions?: { id: string; question: string; suggestions: string[] }[];
-  actions?: { label: string; action: string }[];
-}
 
 type WizardStep = "welcome" | "connect" | "publish" | "probing" | "ready";
 
@@ -36,20 +29,14 @@ type ExistingVps = {
 export default function OnboardingClient({ localDesktop }: { localDesktop: boolean }) {
   const router = useRouter();
   const [step, setStep] = useState<WizardStep>("welcome");
-  const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [activeQuestions, setActiveQuestions] = useState<
-    { id: string; question: string; suggestions: string[] }[]
-  >([]);
-  const [chatting, setChatting] = useState(false);
-  const chatRef = useRef<HTMLDivElement>(null);
-
   /** true when user clicked Add Server or ?add=1 — never auto-probe existing */
   const [addMode, setAddMode] = useState(false);
   const [existingServers, setExistingServers] = useState<ExistingVps[]>([]);
   const [scanElapsed, setScanElapsed] = useState(0);
+  const [serverScan, setServerScan] = useState<{
+    os: string; dockerReady: boolean; dockerMissing: boolean;
+    containers: number | null; proxy: string;
+  } | null>(null);
   const [scanError, setScanError] = useState<string | undefined>();
   const [scanResult, setScanResult] = useState<WorkspaceScan | null>(null);
   const localWorkspace = localDesktop && !addMode && existingServers.some((server) => server.isActive && server.isLocal);
@@ -116,9 +103,7 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
       });
   }, []);
 
-  useEffect(() => {
-    if (chatRef.current) chatRef.current.scrollTop = chatRef.current.scrollHeight;
-  }, [messages]);
+
 
   async function testSshConnection(): Promise<boolean> {
     setTesting(true);
@@ -224,6 +209,7 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
     setScanElapsed(0);
     setStep("probing");
     setScanResult(null);
+    setServerScan(null);
     setScanError(undefined);
     try {
       const res = await fetch("/api/onboarding/probe");
@@ -236,243 +222,19 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
         setStep("ready");
         return;
       }
-      const findings = summarizeFindings(data) + (data.error ? `\n\nDiscovery needs attention: ${data.error}` : "");
-      setMessages([
-        {
-          role: "system",
-          content: findings,
-          questions: data.questions || [],
-          actions: generateFollowUpActions(data),
-        },
-      ]);
-      setActiveQuestions(data.questions || []);
-      setStep("ready");
-    } catch (error) {
-      setScanError(error instanceof Error ? error.message : "Could not inspect Docker on the selected host.");
-      setMessages([
-        {
-          role: "system",
-          content:
-            error instanceof Error ? error.message : "I could not inspect the selected host. Check its connection and retry.",
-          actions: [{ label: "Try a different server", action: "reconnect" }],
-        },
-      ]);
-      setStep("ready");
-    }
-  }
-
-  function summarizeFindings(data: {
-    error?: string;
-    layout?: {
-      osName?: string;
-      osFamily?: string;
-      dockerAvailable?: boolean;
-      dockerReady?: boolean;
-      dockerStatus?: string;
-    };
-    reverseProxy?: { type?: string; configPaths?: string[] };
-    containers?: { composeProject?: string }[];
-    projects?: { path: string }[];
-    questions?: unknown[];
-  }): string {
-    const l = data.layout;
-    const p = data.reverseProxy;
-    const c = data.containers || [];
-    const pr = data.projects || [];
-    if (!l) return "Connected. Running system probe...";
-    const lines = [
-      "I've scanned your server. Here's what I found:\n",
-      `**OS:** ${l.osName || "unknown"} (${l.osFamily})`,
-      `**Docker:** ${l.dockerReady ? "✓ daemon reachable" : l.dockerStatus === "missing" ? "not installed — open Services → Install to finish setup" : l.dockerAvailable ? "installed, but daemon is unreachable — start Docker and check access on this host" : "not verified — check the selected connection and retry"}`,
-      data.error ? "**Containers:** discovery failed; count not verified\n" : l.dockerReady ? `**Containers:** ${c.length} found\n` : "**Containers:** not verified until Docker is reachable\n",
-    ];
-    if (c.length > 0) {
-      const manual = c.filter((x) => !x.composeProject).length;
-      if (manual > 0) lines.push(`${manual} container(s) not managed by Compose.\n`);
-    }
-    if (p?.type && p.type !== "none") {
-      lines.push(
-        `**Reverse Proxy:** ${p.type}${p.configPaths?.length ? " at " + p.configPaths[0] : ""}`
-      );
-    } else {
-      lines.push("**Reverse Proxy:** None detected. For a public web deployment, choose the required proxy and finish its setup in Services → Install. Private container enrollment does not require one.");
-    }
-    if (pr.length > 0) {
-      const names = pr
-        .map((x) => x.path.split("/").pop())
-        .slice(0, 4)
-        .join(", ");
-      lines.push(
-        `**Deployments:** ${pr.length} found (${names}${pr.length > 4 ? "..." : ""})`
-      );
-    }
-    lines.push(
-      data.questions?.length
-        ? "\nLet me confirm a few things:"
-        : "\nYou're ready. Open Templates to deploy, or the dashboard to monitor."
-    );
-    return lines.join("\n");
-  }
-
-  function generateFollowUpActions(data: {
-    layout?: { dockerAvailable?: boolean; dockerReady?: boolean; dockerStatus?: string };
-    reverseProxy?: { type?: string };
-  }): { label: string; action: string }[] {
-    const a: { label: string; action: string }[] = [];
-    if (data.layout && !data.layout.dockerReady) {
-      a.push({ label: "Check Docker setup", action: "goto-install" });
-    } else {
-      a.push({ label: "Finish required installations", action: "goto-install" });
-    }
-    if (data.reverseProxy?.type === "none") {
-      a.push({ label: "Review optional proxy setup", action: "goto-install" });
-    }
-    a.push({ label: "Connect ChatGPT / agent", action: "goto-agents" });
-    a.push({ label: "Deploy a template", action: "goto-templates" });
-    a.push({ label: "Open dashboard", action: "goto-dashboard" });
-    return a;
-  }
-
-  function handleSendText() {
-    if (!input.trim() || chatting) return;
-    const text = input.trim();
-    setMessages((prev) => [...prev, { role: "user", content: text }]);
-    setInput("");
-    if (activeQuestions.length > 0) {
-      const cur = activeQuestions[0];
-      setAnswers((prev) => ({ ...prev, [cur.id]: text }));
-      const remaining = activeQuestions.filter((q) => q.id !== cur.id);
-      setActiveQuestions(remaining);
-      if (remaining.length > 0) {
-        setMessages((prev) => [
-          ...prev,
-          {
-            role: "system",
-            content: `Thanks! Next: ${remaining[0].question}`,
-            questions: remaining,
-          },
-        ]);
-      } else {
-        allQuestionsDone();
-      }
-      return;
-    }
-    streamAiResponse(text);
-  }
-
-  function handleSuggestionClick(s: string, qid: string) {
-    setAnswers((prev) => ({ ...prev, [qid]: s }));
-    setMessages((prev) => [...prev, { role: "user", content: s }]);
-    const remaining = activeQuestions.filter((q) => q.id !== qid);
-    setActiveQuestions(remaining);
-    if (remaining.length > 0) {
-      setMessages((prev) => [
-        ...prev,
-        {
-          role: "system",
-          content: `Thanks! Next: ${remaining[0].question}`,
-          questions: remaining,
-        },
-      ]);
-    } else {
-      allQuestionsDone();
-    }
-  }
-
-  function handleActionClick(action: string) {
-    if (action === "goto-dashboard") router.push("/dashboard");
-    else if (action === "goto-agents") router.push("/agents");
-    else if (action === "goto-install") router.push("/services?tab=bootstrap");
-    else if (action === "goto-templates") router.push("/templates");
-    else if (action === "reconnect") {
-      setStep("connect");
-      setMessages([]);
-      setTestOk(null);
-    } else streamAiResponse(action.replace(/-/g, " "));
-  }
-
-  function allQuestionsDone() {
-    setMessages((prev) => [
-      ...prev,
-      {
-        role: "system",
-        content:
-          "Your setup answers are saved. Before launching an app, open Services → Install to finish any tools its deployment needs: Docker/Compose for containers, Git for repository sources, and the selected proxy for public routing. App-specific build tools may also be needed. Existing apps can be connected without reinstalling their stack.",
-        actions: [
-          { label: "Finish required installations", action: "goto-install" },
-          { label: "Connect ChatGPT / agent", action: "goto-agents" },
-          { label: "Deploy a template", action: "goto-templates" },
-          { label: "Open dashboard", action: "goto-dashboard" },
-        ],
-      },
-    ]);
-  }
-
-  async function streamAiResponse(prompt: string) {
-    setChatting(true);
-    let content = "";
-    const sid = Date.now().toString();
-    setMessages((prev) => [...prev, { role: "assistant", content: "", _id: sid }]);
-    try {
-      const res = await fetch("/api/ai/chat", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ message: prompt }),
+      if (!data.layout) throw new Error("GroundControl could not inspect this server. Check the connection and retry.");
+      setServerScan({
+        os: data.layout.osName || "Not identified",
+        dockerReady: data.layout.dockerReady === true,
+        dockerMissing: data.layout.dockerStatus === "missing",
+        containers: !data.error && Array.isArray(data.containers) ? data.containers.length : null,
+        proxy: data.reverseProxy?.type === "none" ? "None detected" : data.reverseProxy?.type || "Not verified",
       });
-      if (!res.ok) throw new Error("Chat failed — configure AI in Settings if needed");
-      const reader = res.body?.getReader();
-      if (!reader) throw new Error("No stream");
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.trim()) continue;
-          try {
-            const d = JSON.parse(line);
-            if ((d.type === "content" || d.type === "text") && (d.content || d.delta)) {
-              content += d.content || d.delta || "";
-              setMessages((prev) => {
-                const idx = prev.findIndex((m) => m._id === sid);
-                if (idx >= 0) {
-                  const u = [...prev];
-                  u[idx] = { ...u[idx], content };
-                  return u;
-                }
-                return prev;
-              });
-            }
-          } catch {
-            /* ignore */
-          }
-        }
-      }
-    } catch (err) {
-      setMessages((prev) => [
-        ...prev.filter((m) => m._id !== sid),
-        {
-          role: "assistant",
-          content: `Sorry: ${err instanceof Error ? err.message : ""}`,
-        },
-      ]);
-    } finally {
-      setChatting(false);
+      if (data.error) setScanError("Container discovery did not finish. You can retry the scan.");
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : "Could not inspect the selected host.");
     }
-  }
-
-  async function handleSave() {
-    setSaving(true);
-    try {
-      // Server enrollment and control-plane publishing are completed before
-      // the scan. Finishing simply enters the private dashboard.
-      router.push("/dashboard");
-    } catch {
-      setSaving(false);
-    }
+    setStep("ready");
   }
 
   function onKeyFile(file: File | null) {
@@ -812,102 +574,38 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
     );
   }
 
-  // ── Ready / chat ─────────────────────────────────────
   return (
     <WizardChrome step={step} localWorkspace={localWorkspace}>
-      <h1 className="text-2xl font-semibold tracking-tight">You&apos;re almost live</h1>
-      <p className="mt-1 text-xs text-muted">
-        Review the scan, answer any questions, then open Templates or the dashboard.
+      <h1 className="text-2xl font-semibold tracking-tight">
+        {serverScan?.dockerReady ? (addMode ? "Server connected" : "GroundControl is ready") : "Check your server"}
+      </h1>
+      <p className="mt-2 text-sm leading-relaxed text-muted">
+        {serverScan?.dockerReady
+          ? "Start with your code or connect an app that’s already running. You can connect an AI agent later."
+          : serverScan?.dockerMissing
+            ? "Docker is missing on the selected server. Install it before launching an app."
+            : "GroundControl hasn’t verified Docker access on the selected server yet."}
       </p>
-
-      <div
-        ref={chatRef}
-        className="mt-6 max-h-[50vh] min-h-[40vh] flex-1 space-y-4 overflow-y-auto pr-1"
-      >
-        {messages.map((msg, i) => (
-          <div key={i}>
-            <div
-              className={`rounded-md border p-4 text-sm leading-relaxed ${
-                msg.role === "user"
-                  ? "ml-6 border-accent/20 bg-accent/5"
-                  : "border-border bg-card"
-              }`}
-            >
-              <div className="whitespace-pre-wrap">
-                {msg.content || (msg.role === "assistant" && chatting ? "…" : "")}
-              </div>
-            </div>
-            {msg.questions && msg.questions.length > 0 && (
-              <div className="mt-3 ml-2 space-y-2">
-                {msg.questions.map((q) => (
-                  <div key={q.id} className="rounded-md border border-border bg-card/80 p-3">
-                    <p className="mb-2 text-sm font-medium">{q.question}</p>
-                    <div className="flex flex-wrap gap-2">
-                      {q.suggestions.map((s) => (
-                        <button
-                          key={s}
-                          type="button"
-                          onClick={() => handleSuggestionClick(s, q.id)}
-                          className="rounded-md border border-accent/20 bg-accent/10 px-3 py-1.5 text-xs font-mono hover:bg-accent/20"
-                        >
-                          {s}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-            {msg.actions && msg.actions.length > 0 && (
-              <div className="mt-3 ml-2 flex flex-wrap gap-2">
-                {msg.actions.map((a) => (
-                  <button
-                    key={a.action}
-                    type="button"
-                    onClick={() => handleActionClick(a.action)}
-                    className="rounded-md border border-accent/20 bg-accent/10 px-3 py-1.5 text-xs font-mono hover:bg-accent/20"
-                  >
-                    {a.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </div>
-
-      <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-        <input
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={(e) => e.key === "Enter" && handleSendText()}
-          placeholder={
-            activeQuestions.length > 0
-              ? "Type your answer…"
-              : chatting
-                ? "AI responding…"
-                : "Ask about Docker, proxy, or next steps…"
-          }
-          className="flex-1 rounded-md border border-border bg-card px-4 py-3 text-sm font-mono outline-none focus:border-accent"
-          disabled={chatting}
-        />
-        <button
-          type="button"
-          onClick={handleSendText}
-          disabled={!input.trim() || chatting}
-          className="rounded-md border border-accent/30 bg-accent/10 px-4 py-3 text-sm font-mono text-accent hover:bg-accent/20 disabled:opacity-50"
-        >
-          Send
-        </button>
-        <button
-          type="button"
-          onClick={handleSave}
-          disabled={saving}
-          className="rounded-md bg-accent px-6 py-3 text-sm font-mono text-[var(--accent-ink)] hover:bg-accent-bright disabled:opacity-50 whitespace-nowrap"
-        >
-          {saving ? "Saving…" : "Finish →"}
-        </button>
+      {scanError && <p role="status" className="mt-4 text-sm text-warning">{scanError}</p>}
+      {serverScan && (
+        <details className="mt-5 border-y border-border py-3 text-sm">
+          <summary className="cursor-pointer font-medium">Server scan details</summary>
+          <dl className="mt-3 grid grid-cols-2 gap-2 text-xs">
+            <dt>Operating system</dt><dd className="text-muted">{serverScan.os}</dd>
+            <dt>Docker</dt><dd className="text-muted">{serverScan.dockerReady ? "Reachable" : "Not ready"}</dd>
+            <dt>Containers</dt><dd className="text-muted">{serverScan.containers ?? "Not verified"}</dd>
+            <dt>Reverse proxy</dt><dd className="text-muted">{serverScan.proxy}</dd>
+          </dl>
+        </details>
+      )}
+      <div className="mt-6 flex flex-wrap gap-3">
+        {serverScan?.dockerReady ? (
+          <Link href="/projects?start=deploy" className="gc-button gc-button-primary">{addMode ? "Deploy an app" : "Deploy your first app"}</Link>
+        ) : (
+          <Link href="/services?tab=bootstrap" className="gc-button gc-button-primary">Open server tools</Link>
+        )}
+        {(!serverScan?.dockerReady || scanError) && <button type="button" onClick={() => void runProbe()} className="gc-button gc-button-secondary">Retry scan</button>}
+        <Link href="/dashboard" className="gc-button gc-button-quiet">Open dashboard</Link>
       </div>
     </WizardChrome>
   );

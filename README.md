@@ -1,44 +1,45 @@
 # GroundControl
 
-GroundControl is a self-hosted control plane for deploying and operating applications on infrastructure you own. Use the dashboard to manage projects, Docker workloads, logs, terminals and host state, or grant compatible MCP agents access to specific deployments.
+Deploy apps on your own server. Then give AI agents scoped access to inspect deployments, diagnose failures, and carry out supported operations with your approval policies. You can install and deploy from the dashboard without setting up an AI provider.
 
 [Install](#install) · [First deployment](#first-deployment) · [Connect an agent](#connect-an-agent) · [Contribute](#local-development)
 
 ## Install
 
-Run this in Terminal on macOS or Linux, or in WSL on Windows:
+### On a Linux VPS
+
+SSH into an AMD64 Ubuntu or Debian server with curl and sudo access, then run:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/start -o groundcontrol-start
-bash groundcontrol-start
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
 ```
 
-Choose where to run GroundControl:
+If you are already signed in as root, use `bash` instead of `sudo bash`.
 
-| Location | Requirements and scope |
-| --- | --- |
-| **This computer** | Docker Desktop/Engine running Linux containers. Manages a local Docker workspace, not native Mac/Windows services. Apple Silicon uses AMD64 emulation. |
-| **Remote Linux server** | An AMD64 server reachable over SSH, with root or passwordless sudo. Setup installs Docker if needed. ARM servers are not currently supported. |
+1. Setup checks Docker and Compose and installs Docker if needed.
+2. Open the printed HTTPS setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
+3. Finish the server scan and choose **Deploy your first app**. No AI account is needed.
 
-Open the browser link printed by setup and choose your administrator credentials. A fresh installation uses a single-use claim link; there is no default password. Keep that link out of screenshots, recordings and shared logs. Rerun the launcher to reconnect to an existing installation.
+The installer gives you a temporary HTTPS address for GroundControl. You can add a [permanent address](docs/start-from-your-computer.md#moving-to-a-permanent-address) later. Your application's address is configured separately when you deploy it. The management port stays private.
 
-Local mode stays private to your computer. Fresh remote setup uses **temporary public HTTPS** by default; configure a permanent domain for ongoing use. For SSH-only access, use `bash groundcontrol-start --remote YOUR_SSH_ALIAS --private` and keep that terminal open. The management port remains bound to loopback.
+**Firewall:** Keep SSH reachable from your computer (normally TCP 22). Temporary tunnel setup needs outbound connectivity, not an inbound web port. For a direct public site through Caddy, allow TCP 80 and 443 at the cloud and server firewalls when you configure that site. Do not expose port 3003, database ports, or internal Compose services.
 
-[Complete setup guide](docs/start-from-your-computer.md) covers SSH keys, permanent addresses, private access and recovery. Already on the server? Use the [canonical on-host installer](docs/agent-assisted-installation.md#canonical-command).
+### From your computer
+
+On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-computer.md) to install over SSH or try GroundControl locally with Docker.
 
 ## First deployment
 
-1. Finish the onboarding scan and confirm the selected connection. On a Linux server, use **Services → Install** for any missing workload tools: Git for repository sources, a proxy for routed templates, and build tools where required. A working GroundControl login does not mean those tools are ready.
-2. Open **Projects → Add project**. Choose a folder, import from GitHub, or start without source code. Creating a project does not build or run an application.
-3. Open the project and choose **Add deployment → Launch a new deployment**. Choose its environment, then follow the path for its host:
+1. Choose **Deploy your first app** after onboarding, or open **Projects → Add project**. You can import your GitHub repository, choose a folder, or start without source code.
+2. Open the project and choose **Add deployment → Launch a new deployment**. Choose its environment, then follow the path for its host:
 
    | Host | Launch path |
    | --- | --- |
    | **This computer** | Name the instance and supply a ready-to-use Docker image and its app port. Choose **Review deployment**, then **Launch deployment**. The app gets a private localhost address. |
    | **Linux server** | Continue through the template workflow. Review the source/image, required configuration, services, storage and routing before deploying. See [available templates](docs/TEMPLATES.md#implemented). |
 
-4. For a GitHub repository with a Compose file, choose **GroundControl** to build and publish its images, or **GitHub Actions** to use a named successful build workflow. Review automatic deployment for the selected branch. See the [GitHub image delivery contract](docs/github-image-delivery.md) for required Dockerfiles, GHCR images and credentials.
-5. Check the deployment's status and logs, then test the application at its reported address. A running container alone does not prove the app works.
+3. For GitHub and Compose, **GroundControl** can build and publish images without workflow YAML. Or choose **GitHub Actions** to use images from your own workflow. Connect the GitHub App and configure GHCR as described in the [image delivery guide](docs/github-image-delivery.md). Review automatic deployment for the selected branch.
+4. Before previewing Compose, GroundControl checks the required host tools. Install or fix only what the check flags, then retry. After deploying, open the application URL and verify that it works.
 
 Local launches currently support one image with its default command and no extra environment configuration. Source builds, multiple services and custom configuration use Linux-server templates.
 

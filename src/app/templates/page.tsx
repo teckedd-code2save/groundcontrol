@@ -123,6 +123,7 @@ export default function TemplatesPage() {
   const [sourceValidated, setSourceValidated] = useState(false);
   const [sourceChecks, setSourceChecks] = useState<SourceCheck[]>([]);
   const [sourceSuggestion, setSourceSuggestion] = useState("");
+  const [readinessIssues, setReadinessIssues] = useState<(SourceCheck & { area: string })[]>([]);
 
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [envVars, setEnvVars] = useState<{ key: string; value: string }[]>([]);
@@ -437,8 +438,33 @@ export default function TemplatesPage() {
   async function handlePreview() {
     if (!selected) return;
     if (new URLSearchParams(window.location.search).has("projectId") && !projectContext) { setResult({ ok: false, msg: projectContextError || "Wait for project details to load." }); return; }
-    if (!validateDnsConfiguration()) return;
-    setLoading(true); setResult(null); setDeployStatus("Validating source and required inputs…");
+    setLoading(true); setResult(null); setReadinessIssues([]);
+    setDeployStatus("Validating source and required inputs…");
+    if (selected.compose_source === "repository") {
+      try {
+        const response = await fetch("/api/templates/compose-readiness", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ hostId: projectContext?.hostId, source: sourceType, deliveryRepository: githubDelivery ? repoUrl : undefined }),
+        });
+        const data = await response.json();
+        if (!response.ok || !Array.isArray(data.checks)) throw new Error(data.error || "Could not check deployment requirements.");
+        const issues = data.checks.filter((check: SourceCheck) => !check.ok);
+        if (issues.length) {
+          setReadinessIssues(issues);
+          setLoading(false);
+          return;
+        }
+      } catch (error) {
+        setResult({ ok: false, msg: error instanceof Error ? error.message : "Could not check deployment requirements. Try again." });
+        setLoading(false);
+        return;
+      }
+    }
+    if (!validateDnsConfiguration()) {
+      setLoading(false);
+      return;
+    }
     // Re-validate source before generating preview (catches wrong template + repo combo)
     const sourceOk = sourceValidated || (await validateSource({ silentOk: true }));
     if (!sourceOk) {
@@ -766,8 +792,8 @@ export default function TemplatesPage() {
                 <p className="mt-1 text-[10px] text-muted">Defaults to the repository, image, or source-folder name.</p>
               </div>
               <div>
-                <label className="block text-xs font-mono text-muted mb-1">Domain</label>
-                <input type="text" value={inputs.domain || ""}
+                <label htmlFor="app-hostname" className="block text-xs font-mono text-muted mb-1">App hostname</label>
+                <input id="app-hostname" type="text" value={inputs.domain || ""}
                   onChange={e => {
                     const val = e.target.value;
                     // If the user types a bare name and a zone is selected,
@@ -777,8 +803,13 @@ export default function TemplatesPage() {
                   placeholder="app.example.com"
                   className="w-full bg-background border border-border px-3 py-2 text-sm font-mono outline-none focus:border-accent"/>
                 <p className="mt-1 text-[10px] text-muted">
-                  Use a domain from a connected Cloudflare zone. GroundControl only reports success after the public route responds.
+                  This is your app’s hostname, not your GroundControl login link. Point DNS to the server yourself or let GroundControl create the record in a connected Cloudflare zone.
                 </p>
+                {selected.reverse_proxy.type === "caddy" && !usesCloudflareTunnel && (
+                  <p className="mt-2 text-xs leading-relaxed text-muted">
+                    For direct HTTPS, allow inbound TCP 80 and 443 at your cloud firewall and on the server. GroundControl does not open firewall ports. Keep the service’s Compose port on loopback.
+                  </p>
+                )}
                 {resolvedDomain && resolvedDomain !== String(inputs.domain || "").trim() && (
                   <div className="mt-1.5 rounded border border-border bg-background/50 px-2.5 py-1.5">
                     <p className="text-[10px] text-muted mb-0.5">Final domain with zone:</p>
@@ -904,8 +935,19 @@ export default function TemplatesPage() {
             <label className="flex gap-2 text-xs"><input type="checkbox" checked={autoDeploy} onChange={event => setAutoDeploy(event.target.checked)} />Deploy updates from {branch} automatically after a successful image build.</label>
             <p className="text-xs text-muted">Connect missing repository or package access in <Link href="/settings?tab=connectors" className="underline">Settings → Connectors</Link>. The first deployment uses the same image pipeline as later updates.</p>
           </div>}
+          {readinessIssues.length > 0 && <section role="status" className="border border-warning/30 bg-card p-5">
+            <h3 className="text-sm font-medium">Finish these before deploying</h3>
+            <ul className="mt-3 space-y-2 text-sm text-muted">
+              {readinessIssues.map((issue) => <li key={issue.id}><span className="font-medium text-foreground">{issue.label}:</span> {issue.detail}</li>)}
+            </ul>
+            <div className="mt-4 flex flex-wrap gap-2">
+              {readinessIssues.some((issue) => issue.area === "server") && <Link href="/services?tab=bootstrap" target="_blank" rel="noopener" className="gc-button gc-button-secondary">Open server tools (new tab)</Link>}
+              {readinessIssues.some((issue) => issue.area === "connectors") && <Link href="/settings?tab=connectors" target="_blank" rel="noopener" className="gc-button gc-button-secondary">Open connectors (new tab)</Link>}
+            </div>
+            <p className="mt-3 text-xs text-muted">Keep this page open. Then select Preview again to recheck.</p>
+          </section>}
           <div className="flex gap-3">
-            <BackBtn onClick={() => setStep("source")} />
+            <BackBtn onClick={() => { setReadinessIssues([]); setStep("source"); }} />
             <button onClick={handlePreview} disabled={loading}
               className="px-4 py-2 text-xs font-mono bg-accent/10 border border-accent/30 text-accent hover:bg-accent/20 disabled:opacity-40 transition-colors">
               {loading ? "Generating..." : "Preview →"}
