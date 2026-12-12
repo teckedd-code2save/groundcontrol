@@ -392,7 +392,8 @@ export default function TemplatesPage() {
 
   const usesCloudflareTunnel = Boolean(selected && (
     (selected.inputs || []).some((input) => input.name === "tunnel_token") ||
-    (selected.components || []).some((component) => component.kind === "tunnel" || component.id === "tunnel" || component.id === "cloudflare")
+    // DNS/WAF components describe DNS only; they do not require a connector.
+    (selected.components || []).some((component) => component.kind === "tunnel" || component.kind === "connector" && component.id === "tunnel")
   ));
 
   const selectedTunnel = tunnels.find((tunnel) => tunnel.id === selectedTunnelId);
@@ -900,8 +901,8 @@ export default function TemplatesPage() {
           {usesCloudflareTunnel && (
             <div className="bg-card border border-border p-5">
               <h3 className="text-sm font-medium mb-3">Cloudflare Tunnel</h3>
-              <label className="block text-xs font-mono text-muted mb-1">Saved tunnel</label>
-              <select value={selectedTunnelId} onChange={e => setSelectedTunnelId(e.target.value)}
+              <label htmlFor="saved-tunnel" className="block text-xs font-mono text-muted mb-1">Saved tunnel</label>
+              <select id="saved-tunnel" value={selectedTunnelId} onChange={e => setSelectedTunnelId(e.target.value)}
                 className="w-full max-w-lg bg-background border border-border px-3 py-2 text-sm font-mono outline-none focus:border-accent">
                 <option value="">Select tunnel...</option>
                 {tunnels.map((tunnel) => (
