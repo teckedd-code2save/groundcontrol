@@ -17,7 +17,7 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json().catch(() => ({}));
     const publicUrl = normalizeGithubPublicUrl(String(body.publicUrl || process.env.GC_PUBLIC_URL || ""));
-    const state = createGithubManifestState({ userId: user.id, publicUrl });
+    const state = createGithubManifestState({ userId: user.id, publicUrl, returnTo: body.returnTo === "project-import" ? "project-import" : undefined });
     const manifest = buildGithubAppManifest(publicUrl);
     return NextResponse.json({
       action: `https://github.com/settings/apps/new?state=${encodeURIComponent(state)}`,

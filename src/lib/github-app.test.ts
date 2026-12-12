@@ -30,8 +30,8 @@ describe("GitHub App security and manifest helpers", () => {
   });
 
   it("signs and validates a short-lived manifest state", () => {
-    const state = createGithubManifestState({ userId: 7, publicUrl: "https://gc.example.com" });
-    expect(verifyGithubManifestState(state)).toMatchObject({ userId: 7, publicUrl: "https://gc.example.com" });
+    const state = createGithubManifestState({ userId: 7, publicUrl: "https://gc.example.com", returnTo: "project-import" });
+    expect(verifyGithubManifestState(state)).toMatchObject({ userId: 7, publicUrl: "https://gc.example.com", returnTo: "project-import" });
   });
 
   it("creates a verifiable RS256 GitHub App JWT", () => {

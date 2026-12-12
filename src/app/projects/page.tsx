@@ -10,10 +10,10 @@ export default function ProjectsPage() {
 }
 
 function ProjectsContent() {
-  const startDeployment = useSearchParams().get("start") === "deploy";
+  const start = useSearchParams().get("start");
   return (
     <div className="gc-page gc-page--wide">
-      <ProjectGroupsPanel key={String(startDeployment)} startDeployment={startDeployment} />
+      <ProjectGroupsPanel key={start} startDeployment={start === "deploy" || start === "github"} openGitHubSetup={start === "github"} />
     </div>
   );
 }

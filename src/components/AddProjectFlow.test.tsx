@@ -34,3 +34,44 @@ it("can recover a failed GitHub list and return to choosing a source without a w
   failList = false; await click("Refresh repositories"); expect(document.body.textContent).toContain("team/portal");
   await click("Change source"); expect(document.body.textContent).toContain("Choose a folder"); expect(posts).toEqual([]);
 });
+
+it("starts GitHub setup inside the picker, with a return to project import", async () => {
+  const submit = vi.spyOn(HTMLFormElement.prototype, "submit").mockImplementation(function (this: HTMLFormElement) { this.remove(); });
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    if (url === "/api/github/app") return Response.json({ app: null, installations: [], publicUrl: "https://gc.example.test" });
+    if (url === "/api/github/registry") return Response.json({});
+    if (url === "/api/github/app/manifest") {
+      posts.push(JSON.parse(String(init?.body)));
+      return Response.json({ action: "https://github.com/settings/apps/new", manifest: "{}" });
+    }
+    return Response.json({ access: "public", repositories: [] });
+  }));
+  try {
+    await render();
+    await click("Import from GitHub");
+    expect(document.body.textContent).toContain("GitHub user or organization");
+    await click("Connect GitHub");
+    expect(document.querySelector('[role="dialog"] #github-public-url')).not.toBeNull();
+    await click("Connect GitHub");
+    expect(submit).toHaveBeenCalledOnce();
+    expect(posts).toEqual([{ publicUrl: "https://gc.example.test", returnTo: "project-import" }]);
+    expect(added).not.toHaveBeenCalled();
+  } finally { submit.mockRestore(); }
+});
+
+it("reopens the same picker after GitHub creates the app and refreshes repository access", async () => {
+  let synced = false;
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url === "/api/github/app") return Response.json({ app: { slug: "demo-app" }, requirements: {}, installations: [], publicUrl: "https://gc.example.test" });
+    if (url === "/api/github/registry") return Response.json({});
+    if (url === "/api/github/app/sync") { synced = true; return Response.json({}); }
+    return Response.json(synced ? { access: "github_app", repositories: [repository] } : { access: "public", repositories: [] });
+  }));
+  await act(async () => root.render(<AddProjectFlow openGitHubSetup onClose={close} onAdded={added} />));
+  expect(document.body.textContent).toContain("Import from GitHub");
+  expect(document.querySelector('a[href="https://github.com/apps/demo-app/installations/new"]')).not.toBeNull();
+  expect(document.body.textContent).not.toContain("Disconnect");
+  await click("Refresh repository list");
+  expect(document.body.textContent).toContain("team/portal");
+  expect(added).not.toHaveBeenCalled();
+});

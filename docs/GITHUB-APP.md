@@ -4,6 +4,8 @@ GroundControl uses an operator-owned GitHub App for repository discovery and cha
 
 ## Setup
 
+From **Projects → Add project → Import from GitHub**, select **Connect GitHub** to start setup without leaving the picker. After GitHub returns, grant access to the repositories you want and choose **Refresh repository list**. Public browsing remains available without connecting an account. You can also manage the connection from **Settings → Connectors**.
+
 1. Give GroundControl a public HTTPS address. Set `GC_PUBLIC_URL` or enter the address in Settings → Connectors.
 2. Select **Create operator-owned GitHub App**. GroundControl sends a least-privilege manifest to GitHub.
 3. After GitHub returns to GroundControl, select **Install on repositories** and choose only the repositories GroundControl should observe.

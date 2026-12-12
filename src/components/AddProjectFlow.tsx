@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, ArrowRight, Check, ExternalLink, Folder, GitBranch, LockKeyhole, RefreshCw } from "lucide-react";
+import { ArrowLeft, ArrowRight, Check, Folder, GitBranch, LockKeyhole, RefreshCw } from "lucide-react";
+import GithubAppPanel from "./GithubAppPanel";
 import { ModalSurface } from "./ModalSurface";
 import { Notice } from "./ui";
 import { AddProjectFolder } from "./AddProjectFolder";
@@ -11,12 +12,13 @@ type AddProps = {
   localDesktop?: boolean; hostId?: number | null; hostName?: string;
   onClose: () => void; onAdded: (name: string, project?: AddedProject) => void | Promise<void>;
   onEmpty?: () => void;
+  openGitHubSetup?: boolean;
 };
 export function AddProjectFlow(props: AddProps) {
-  const [source, setSource] = useState<"choose" | "folder" | "github">("choose");
+  const [source, setSource] = useState<"choose" | "folder" | "github">(props.openGitHubSetup ? "github" : "choose");
   const back = useCallback(() => setSource("choose"), []);
   if (source === "folder") return <AddProjectFolder {...props} onBack={back} />;
-  if (source === "github") return <GithubProjectPicker onClose={props.onClose} onBack={back} onAdded={props.onAdded} />;
+  if (source === "github") return <GithubProjectPicker onClose={props.onClose} onBack={back} onAdded={props.onAdded} openSetup={props.openGitHubSetup} />;
   return <ModalSurface open onClose={props.onClose} title="Add project" description="Organize an existing app or start with source code." size="lg" footer={<button type="button" onClick={props.onClose} className="gc-button gc-button-quiet">Cancel</button>}>
     <div className="grid gap-3 sm:grid-cols-2">
       <button type="button" onClick={() => setSource("folder")} className="group flex min-h-44 flex-col items-start border border-border bg-card p-5 text-left transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-accent">
@@ -39,7 +41,8 @@ async function readResponse(response: Response) {
   if (!response.ok) throw new Error(data.error || "Could not load repositories. Try again.");
   return data;
 }
-function GithubProjectPicker({ onClose, onBack, onAdded }: Pick<AddProps, "onClose" | "onAdded"> & { onBack: () => void }) {
+function GithubProjectPicker({ onClose, onBack, onAdded, openSetup = false }: Pick<AddProps, "onClose" | "onAdded"> & { onBack: () => void; openSetup?: boolean }) {
+  const [showSetup, setShowSetup] = useState(openSetup);
   const [repositories, setRepositories] = useState<RepositoryOption[]>([]);
   const [access, setAccess] = useState("");
   const [hasConnected, setHasConnected] = useState(false);
@@ -94,19 +97,22 @@ function GithubProjectPicker({ onClose, onBack, onAdded }: Pick<AddProps, "onClo
     <div className="space-y-4">
       <button type="button" disabled={!!busy} className="gc-button gc-button-quiet" onClick={() => { setError(""); if (selected) setSelected(null); else onBack(); }}><ArrowLeft size={14} />{selected ? "Choose a different repository" : "Change source"}</button>
       {error && <div role="alert"><Notice tone="danger">{error}</Notice></div>}
-      {selected ? <>
+      {showSetup ? <>
+        <GithubAppPanel projectImport onRepositoryAccessReady={() => { setShowSetup(false); void load(); }} />
+        <button type="button" className="gc-button gc-button-secondary" onClick={() => { setShowSetup(false); void load(); }}>Back to repositories</button>
+      </> : selected ? <>
         <div className="border border-border bg-card p-4"><p className="flex items-center gap-2 text-sm font-medium"><GitBranch size={17} />{selected.fullName}</p><p className="mt-2 flex items-center gap-2 text-xs text-muted"><GitBranch size={13} />{selected.defaultBranch} · {selected.private ? "Private repository" : "Public repository"}</p></div>
         <label className="block"><span className="gc-label">Project name</span><input data-autofocus className="gc-field mt-2 w-full" maxLength={120} value={name} disabled={!!busy} onChange={(e) => setName(e.target.value)} /></label>
         <label className="block"><span className="gc-label">Purpose · optional</span><textarea className="gc-field mt-2 w-full" rows={3} maxLength={2000} value={description} disabled={!!busy} onChange={(e) => setDescription(e.target.value)} /></label>
         <p className="text-xs leading-relaxed text-muted">GroundControl will save this repository as your project’s source. You can choose where and how to deploy it from the project page.</p>
       </> : <>
-        <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span className="text-muted">{access === "github_app" && !publicMode ? "Repositories from your connected GitHub accounts" : "Public GitHub repositories"}</span><a href="/settings?tab=connectors" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-accent hover:underline">{access === "github_app" ? "Manage GitHub access" : "Connect GitHub for private repos"}<ExternalLink size={12} /></a></div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs"><span className="text-muted">{access === "github_app" && !publicMode ? "Repositories from your connected GitHub accounts" : "Public GitHub repositories"}</span><button type="button" className="gc-button gc-button-secondary" onClick={() => setShowSetup(true)}>{hasConnected ? "Manage repository access" : "Connect GitHub"}</button></div>
         {(access !== "github_app" || publicMode) && <form onSubmit={(e) => { e.preventDefault(); void load(owner, 1, true); }} className="flex items-end gap-2"><label className="min-w-0 flex-1"><span className="gc-label">GitHub user or organization</span><input className="gc-field mt-2 w-full" placeholder="your-team" value={owner} onChange={(e) => setOwner(e.target.value)} disabled={!!busy} /></label><button type="submit" className="gc-button gc-button-secondary" disabled={!!busy || !owner.trim()}>Find repositories</button></form>}
         <div className="flex items-center gap-2"><input type="search" className="gc-field min-w-0 flex-1" aria-label="Search repositories" placeholder="Search repositories" value={filter} onChange={(e) => { setFilter(e.target.value); setLimit(40); }} /><button type="button" aria-label="Refresh repositories" className="gc-icon-button" disabled={!!busy} onClick={() => void load(publicMode ? loadedOwner : "", 1, publicMode)}><RefreshCw size={15} /></button></div>
         {busy && <p role="status" className="text-xs text-muted">{busy === "inspect" ? "Checking repository access…" : "Loading repositories…"}</p>}
         <div className="max-h-64 divide-y divide-border overflow-auto border border-border">
           {matching.slice(0, limit).map((repo) => <button type="button" key={repo.fullName} disabled={!!busy} onClick={() => void inspect(`https://github.com/${repo.fullName}`)} className="flex w-full items-start gap-3 px-4 py-3 text-left hover:bg-card disabled:opacity-50"><GitBranch size={17} className="mt-0.5 shrink-0 text-muted" /><span className="min-w-0 flex-1"><span className="flex items-center gap-2 text-sm font-medium"><span className="break-all">{repo.fullName}</span>{repo.private && <LockKeyhole size={12} aria-label="Private" className="shrink-0 text-muted" />}</span>{repo.description && <span className="mt-1 block line-clamp-2 text-xs text-muted">{repo.description}</span>}<span className="mt-1 block text-xs text-muted">{repo.defaultBranch || "Default branch"}{repo.private ? " · Private" : " · Public"}</span></span><ArrowRight size={14} className="mt-1 shrink-0 text-muted" /></button>)}
-          {!matching.length && !busy && <p className="p-5 text-sm leading-relaxed text-muted">{filter ? "No repositories match this search." : loadedOwner ? "No active public repositories found for this account." : access === "github_app" ? "No repositories are available. Review GitHub access, then refresh this list." : "Enter a GitHub user or organization to browse their public repositories. Connect GitHub to include your private repositories."}</p>}
+          {!matching.length && !busy && <p className="p-5 text-sm leading-relaxed text-muted">{filter ? "No repositories match this search." : loadedOwner ? "No active public repositories found for this account." : access === "github_app" ? "No repositories are available. Review GitHub access, then refresh this list." : "Browse public repositories without signing in. Connect GitHub to grant repository access for private imports or automatic deployments."}</p>}
         </div>
         {(matching.length > limit || hasMore) && <button type="button" disabled={!!busy} className="gc-button gc-button-quiet" onClick={() => matching.length > limit ? setLimit(limit + 40) : void load(loadedOwner, page + 1, true)}>Load more repositories</button>}
         <div className="flex flex-wrap gap-2">
