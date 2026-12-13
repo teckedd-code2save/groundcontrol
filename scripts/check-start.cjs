@@ -78,7 +78,7 @@ test('saved private choice uses SSH forwarding instead of requiring HTTPS',()=>{
   const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'already_claimed',hostPort:4731,accessMode:'private',publicUrl:''})});
   // Mock SSH deliberately closes after the link is handed off.
   assert.match(r.stderr,/server connection closed/);
-  assert.match(r.stdout,/saved private-only choice is preserved/);
+  assert.match(r.stdout,/Opening GroundControl over a private SSH connection/);
   assert.match(r.stdout,/http:\/\/127\.0\.0\.1:3003\/login/);
   assert.ok(r.commands.some(c=>c.args.includes('forward')));
 });

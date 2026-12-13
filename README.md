@@ -17,12 +17,12 @@ curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/mai
 If you are already signed in as root, use `bash` instead of `sudo bash`.
 
 1. Setup checks Docker and Compose and installs Docker if needed.
-2. Open the printed HTTPS setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
+2. Open the printed setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
 3. Finish the server scan and choose **Deploy your first app**. No AI account is needed.
 
-The installer gives you a temporary HTTPS address for GroundControl. You can add a [permanent address](docs/start-from-your-computer.md#moving-to-a-permanent-address) later. Your application's address is configured separately when you deploy it. The management port stays private.
+Setup uses a trusted LAN or VPN address if it can confirm one. Otherwise, use the printed private SSH forwarding instructions. Neither path needs a domain or public tunnel. [Add a domain with HTTPS](docs/start-from-your-computer.md#moving-to-a-permanent-address) later. If you do not have a trusted network, use [SSH-only access or temporary HTTPS](docs/start-from-your-computer.md#private-only-access-and-recovery). App addresses are configured separately.
 
-**Firewall:** Keep SSH reachable from your computer (normally TCP 22). Temporary tunnel setup needs outbound connectivity, not an inbound web port. For a direct public site through Caddy, allow TCP 80 and 443 at the cloud and server firewalls when you configure that site. Do not expose port 3003, database ports, or internal Compose services.
+**Firewall:** Keep SSH reachable from your computer (normally TCP 22). Temporary tunnel setup needs outbound connectivity, not an inbound web port. For a direct public site through Caddy, allow TCP 80 and 443 at the cloud and server firewalls when you configure that site. Do not expose port 3003 to the public internet; restrict it to the trusted network for direct setup. Do not publish database ports or internal Compose services.
 
 ### From your computer
 

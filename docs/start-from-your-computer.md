@@ -57,7 +57,7 @@ bash groundcontrol-start --remote production
 bash groundcontrol-start --remote ubuntu@YOUR_SERVER -i ~/.ssh/server_key -p 2222
 ```
 
-The launcher downloads and verifies the canonical installer on the server. By default, a fresh server setup creates an outbound temporary HTTPS tunnel, verifies that it reaches this GroundControl instance, and prints your one-time setup link. The command then exits: you can close Terminal and finish setup in the browser. No inbound management port is opened.
+The launcher downloads and verifies the canonical installer on the server. It checks whether the server’s trusted network address reaches this instance from your computer. If it does, it prints that link and exits. Otherwise it opens a private SSH forward; leave Terminal open to keep that link available. Setup does not create a public tunnel by default.
 
 Keep the setup link private. Its fragment contains the one-time owner claim; do not show it in recordings, screenshots or shared terminal logs. After choosing your account, use the sign-in URL without the claim fragment.
 
@@ -71,10 +71,22 @@ The temporary tunnel is an initial bridge, not a permanent GroundControl address
 
 The implemented permanent options use a domain you control:
 
-- **Direct HTTPS with Caddy:** create a DNS-only A record pointing to the server's public IPv4 address. Allow inbound TCP 80 and 443 in both cloud and host firewalls, with your operator's approval. GC installs/configures Caddy on supported Linux hosts but does not open those firewall rules. The current setup check does not support IPv6-only or proxied DNS. Keep the GC management port loopback-only.
+- **Direct HTTPS with Caddy:** create a DNS-only A record pointing to the server's public IPv4 address. Allow inbound TCP 80 and 443 in both cloud and host firewalls, with your operator's approval. GC installs/configures Caddy on supported Linux hosts but does not open those firewall rules. The current setup check does not support IPv6-only or proxied DNS. Keep the GC management port off the public internet; the HTTPS proxy can use loopback.
 - **Named Cloudflare Tunnel:** use a zone in your Cloudflare account and a securely supplied token with zone read, DNS edit and account tunnel edit permissions. Supply the account ID when the token can see more than one account. GC configures tunnel/DNS and keeps the origin private; no inbound management port is needed.
 
 Existing access is retained until replacement HTTPS, instance identity and OAuth/MCP discovery checks pass. Discovery is not a substitute for testing a real agent login and operation. Verify that yourself before treating the permanent route as production-ready.
+
+### Direct access on a LAN or VPN
+
+On a fresh Linux server you can use a static IPv4 address already assigned to a trusted LAN or VPN interface. Limit access to that network at the host and cloud firewalls before installing. Docker port publishing can bypass rules that only apply to the host's input chain, so ensure the cloud firewall or Docker-aware rules enforce the restriction. Do not put the management port on the public internet or add a router port-forward.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
+```
+
+On a fresh install, a trusted address is the local address of an SSH connection from a private LAN or VPN peer, or the address of a detected Tailscale interface. If sudo clears the SSH connection details, use the desktop launcher or follow the printed SSH forwarding instructions instead. Setup does not guess from arbitrary interfaces, create a public tunnel or change firewall rules. The server address remains the same across restarts while its IP is unchanged. Rerunning setup never rebinds a loopback-only installation. To explicitly request temporary public HTTPS, run the on-server installer with `--access temporary`.
+
+Use a [domain with HTTPS](#moving-to-a-permanent-address) for open-internet admin access, GitHub webhooks and remote MCP. The direct HTTP address is for initial login on the trusted network, not external integrations.
 
 ### Private-only access and recovery
 
