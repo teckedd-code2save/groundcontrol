@@ -71,10 +71,22 @@ The temporary tunnel is an initial bridge, not a permanent GroundControl address
 
 The implemented permanent options use a domain you control:
 
-- **Direct HTTPS with Caddy:** create a DNS-only A record pointing to the server's public IPv4 address. Allow inbound TCP 80 and 443 in both cloud and host firewalls, with your operator's approval. GC installs/configures Caddy on supported Linux hosts but does not open those firewall rules. The current setup check does not support IPv6-only or proxied DNS. Keep the GC management port loopback-only.
+- **Direct HTTPS with Caddy:** create a DNS-only A record pointing to the server's public IPv4 address. Allow inbound TCP 80 and 443 in both cloud and host firewalls, with your operator's approval. GC installs/configures Caddy on supported Linux hosts but does not open those firewall rules. The current setup check does not support IPv6-only or proxied DNS. Keep the GC management port off the public internet; the HTTPS proxy can use loopback.
 - **Named Cloudflare Tunnel:** use a zone in your Cloudflare account and a securely supplied token with zone read, DNS edit and account tunnel edit permissions. Supply the account ID when the token can see more than one account. GC configures tunnel/DNS and keeps the origin private; no inbound management port is needed.
 
 Existing access is retained until replacement HTTPS, instance identity and OAuth/MCP discovery checks pass. Discovery is not a substitute for testing a real agent login and operation. Verify that yourself before treating the permanent route as production-ready.
+
+### Direct access on a LAN or VPN
+
+On a fresh Linux server you can use a static IPv4 address already assigned to a trusted LAN or VPN interface. Limit access to that network at the host and cloud firewalls before installing. Docker port publishing can bypass rules that only apply to the host's input chain, so ensure the cloud firewall or Docker-aware rules enforce the restriction. Do not put the management port on the public internet or add a router port-forward.
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash -s -- --direct 192.168.1.20
+```
+
+Use the actual address on the server. The installer prints an HTTP claim or sign-in link and does not create a tunnel or open firewall rules. The same address works after restarting when the assigned IP stays the same. The app still has a loopback listener for SSH access and for adding HTTPS later. A repeat install finds the saved binding. Passing `--direct` to an existing loopback-only installation does not rebind or restart it.
+
+Use a [domain with HTTPS](#moving-to-a-permanent-address) for open-internet admin access, GitHub webhooks and remote MCP. The direct HTTP address is for initial login on the trusted network, not external integrations.
 
 ### Private-only access and recovery
 
