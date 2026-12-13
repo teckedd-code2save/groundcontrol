@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
-function run(result: object, args: string[] = [], installerFails = false) {
+function run(result: object, args: string[] = [], installerFails = false, probeId = 'gc-instance') {
   const dir = mkdtempSync(join(tmpdir(), "gc-handoff-test-"));
   const log = join(dir, "calls");
   const fixture = join(dir, "result");
@@ -17,11 +17,14 @@ case "$*" in
   *"-O check"*) exit 1 ;;
 esac
 `, { mode: 0o755 });
-  writeFileSync(join(dir, "curl"), '#!/bin/bash\nprintf "curl %s\\n" "$*" >> "$CALLS"\n', { mode: 0o755 });
+  writeFileSync(join(dir, "curl"), `#!/bin/bash
+printf '%s\\n' "curl $*" >> "$CALLS"
+printf '{"instanceId":"%s"}' "$PROBE_ID"
+`, { mode: 0o755 });
   try {
     const child = spawnSync("bash", ["scripts/start", "--remote", "test@server", ...args], {
       cwd: process.cwd(), encoding: "utf8", timeout: 5000,
-      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, RESULT_FILE: fixture, FAIL_INSTALL: installerFails ? "1" : "0" },
+      env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, RESULT_FILE: fixture, PROBE_ID: probeId, FAIL_INSTALL: installerFails ? "1" : "0" },
     });
     return { status: child.status, stdout: child.stdout, stderr: child.stderr, calls: readFileSync(log, "utf8") };
   } finally { rmSync(dir, { recursive: true, force: true }); }
@@ -63,7 +66,7 @@ describe("remote installer HTTPS handoff", () => {
   });
   it("honors saved private-only mode on a default rerun", () => {
     const r = run({ ...fresh, stage: "already_claimed", publicUrl: "", accessMode: "private" });
-    expect(r.stdout).toContain("Your saved private-only choice is preserved");
+    expect(r.stdout).toContain("Opening GroundControl over a private SSH connection");
     expect(r.stdout).toContain("http://127.0.0.1:3003/login");
     expect(r.calls).toContain("-O forward");
   });
@@ -73,4 +76,17 @@ describe("remote installer HTTPS handoff", () => {
     expect(r.stdout).not.toContain("/claim#");
     expect(r.calls).toContain("-O exit");
   });
+});
+
+it("uses a verified direct address without opening an SSH forward", () => {
+  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:3003" });
+  expect(r.status).toBe(0);
+  expect(r.stdout).toContain("http://192.168.12.20:3003/claim#token=gc_claim_test_only");
+  expect(r.calls).not.toContain("-O forward");
+});
+it("keeps the claim on SSH if the direct IP responds as another instance", () => {
+  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:3003" }, [], false, "other");
+  expect(r.stdout).not.toContain("http://192.168.12.20:3003/claim#");
+  expect(r.calls).toContain("-O forward");
+  expect(r.stdout).toContain("http://127.0.0.1:3003/claim#");
 });

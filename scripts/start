@@ -89,9 +89,9 @@ Engine/Desktop using Linux containers. Remote mode needs OpenSSH and an AMD64
 Linux server with root or passwordless sudo access.
 
 The first link lets you choose your administrator password. Later runs return
-a login link. Remote setup uses temporary public HTTPS by default and then exits.
-Use --private for an SSH-only link that stays open while this command runs.
-Configure a permanent domain for reliable ongoing access.
+a login link. Remote setup prefers the trusted server address when reachable.
+Otherwise, it opens a private SSH link while this command runs. Use --private
+to always use SSH. Add a domain with HTTPS later if you need public access.
 EOF
 }
 
@@ -214,8 +214,7 @@ if [ "$MODE" = remote ]; then
   printf 'Connecting to %s using your SSH settings…\n' "$TARGET"
   ssh "${SSH_ARGS[@]}" -M -N -f "$TARGET" || fail "SSH connection failed. Check the address and account. If this server uses a specific key, rerun setup and enter its path, or use --remote user@server -i /path/to/key. Saved SSH aliases and agent keys remain supported."
   if [ "$PRIVATE" -eq 0 ]; then
-    printf 'Remote setup will provide a public HTTPS sign-in URL through a temporary outbound tunnel. No inbound management port is opened.\n'
-    printf 'For SSH-only access, cancel now and rerun with --private. Configure a permanent domain for ongoing use.\n'
+    printf 'Setup will use a trusted server address if available, or open a private SSH link. You can add HTTPS later.\n'
   fi
   ui_step 2 'Prepare GroundControl and access'
   printf 'Installing GroundControl on %s…\n' "$TARGET"
@@ -241,13 +240,30 @@ private="$3"
 set -- --version "$version" --json
 [ "$private" = 0 ] || set -- "$@" --private
 if [ "$(id -u)" = 0 ]; then bash "$task_dir/install" "$@";
-else sudo -n bash "$task_dir/install" "$@"; fi
+else sudo -n env SSH_CONNECTION="${SSH_CONNECTION:-}" bash "$task_dir/install" "$@"; fi
 REMOTE
   RESULT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "sh -s -- $(quote "$VERSION") $(quote "$INSTALLER_REF") $(quote "$PRIVATE")" < "$CONTROL_DIR/install.sh") || fail "Server setup could not finish. Your SSH connection will close; rerun this command after correcting the message above."
   read_result
   ACCESS_MODE=$(field accessMode)
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = private ]; then
-    printf 'Your saved private-only choice is preserved. Opening a private SSH connection instead.\n'
+    printf 'Opening GroundControl over a private SSH connection.\n'
+    PRIVATE=1
+  fi
+  if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = direct ]; then
+    DIRECT_URL=$(field directUrl)
+    DIRECT_INSTANCE=$(field instanceId)
+    if [[ "$DIRECT_URL" =~ ^http://([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}$ ]] &&
+      [ -n "$DIRECT_INSTANCE" ] &&
+      DIRECT_PROBE=$(curl --noproxy '*' -fsS --max-time 5 "$DIRECT_URL/api/auth/claim") &&
+      [ "$(printf '%s' "$DIRECT_PROBE" | sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p')" = "$DIRECT_INSTANCE" ]; then
+      ui_step 3 'Open GroundControl'
+      [ "$STAGE" != claim_required ] || printf 'Keep this one-time setup link out of recordings and shared screenshots.\n'
+      ui_link "$DIRECT_URL$PAGE"
+      printf 'Use this address on your trusted network. You can close this terminal and add HTTPS later.\n'
+      ui_next_steps
+      exit 0
+    fi
+    printf 'The server address is not reachable from this computer. Opening a private SSH connection instead.\n'
     PRIVATE=1
   fi
   if [ "$PRIVATE" -eq 0 ]; then

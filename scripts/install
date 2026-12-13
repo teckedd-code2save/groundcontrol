@@ -15,8 +15,7 @@ VERSION="latest"
 HOST_PORT="3003"
 INSTALL_DIR="/opt/groundcontrol"
 JSON_MODE=0
-ACCESS="temporary"
-REQUESTED_DIRECT_IP=""
+ACCESS="auto"
 DIRECT_IP=""
 DIRECT_URL=""
 DIRECT_BIND_LINE=""
@@ -70,17 +69,15 @@ Options:
   --dir PATH           Install directory. Default: /opt/groundcontrol.
   --claim-ttl MINUTES  One-time human claim lifetime, 5-120. Default: 30.
   --private            Keep access private; do not create temporary HTTPS.
-  --direct IP          Use a static LAN or VPN IPv4 address for first login.
-  --access MODE        temporary (default) or private.
+  --access MODE        auto (default), private, or temporary.
   --json               Emit one machine-readable result on stdout; progress goes to stderr.
   --preview            Check the requested image and local upgrade prerequisites without changing the instance.
   --upgrade            Upgrade with a quiesced SQLite backup, health verification and automatic rollback.
   --uninstall          Remove the GroundControl runtime while preserving data and install files.
   -h, --help           Show this help.
 
-The management port binds to loopback unless --direct opts into a trusted
-LAN or VPN. Do not expose direct HTTP to the internet. No domain is needed
-with --direct; add a domain and HTTPS in GroundControl when you have one.
+Setup prefers a trusted LAN or VPN address and otherwise uses loopback.
+Temporary public HTTPS is opt-in. Add a domain and HTTPS later if needed.
 USAGE
 }
 
@@ -98,13 +95,10 @@ while [ "$#" -gt 0 ]; do
     --claim-ttl)
       [ "$#" -ge 2 ] || fail "--claim-ttl needs a value"
       CLAIM_TTL_MINUTES="$2"; shift 2 ;;
-    --direct)
-      [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--direct needs the server's static LAN or VPN IPv4 address"
-      REQUESTED_DIRECT_IP="$2"; shift 2 ;;
     --private)
       ACCESS="private"; shift ;;
     --access)
-      [ "$#" -ge 2 ] || fail "--access needs temporary or private"
+      [ "$#" -ge 2 ] || fail "--access needs auto, private or temporary"
       ACCESS="$2"; shift 2 ;;
     --json)
       JSON_MODE=1; shift ;;
@@ -121,7 +115,7 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
-case "$ACCESS" in temporary|private) ;; *) fail "--access must be temporary or private" ;; esac
+case "$ACCESS" in auto|temporary|private) ;; *) fail "--access must be auto, private or temporary" ;; esac
 
 is_trusted_direct_ip() {
   local addr="$1" a b c d
@@ -133,16 +127,22 @@ is_trusted_direct_ip() {
     { [ "$a" -eq 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; }
 }
 
-if [ -n "$REQUESTED_DIRECT_IP" ]; then
-  [ "$ACCESS" != "private" ] && [ "$UPGRADE" -eq 0 ] && [ "$UNINSTALL" -eq 0 ] && [ "$PREVIEW" -eq 0 ] ||
-    fail "--direct must be run separately from private, upgrade, uninstall or preview"
-  is_trusted_direct_ip "$REQUESTED_DIRECT_IP" || fail "--direct requires a private LAN or VPN IPv4 address; public HTTP is not supported"
-  command -v ip >/dev/null 2>&1 || fail "Install iproute2 to verify the local interface address"
-  if ! ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$REQUESTED_DIRECT_IP" >/dev/null; then
-    fail "That address is not assigned to this server. Use an address reachable on your LAN or VPN."
+detect_trusted_direct_ip() {
+  command -v ip >/dev/null 2>&1 || return 0
+  local client client_port server server_port candidate
+  read -r client client_port server server_port <<< "${SSH_CONNECTION:-}"
+  if is_trusted_direct_ip "$client" && is_trusted_direct_ip "$server" &&
+    ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$server" >/dev/null; then
+    printf '%s' "$server"
+    return
   fi
-  DIRECT_IP="$REQUESTED_DIRECT_IP"
-fi
+  # sudo may clear SSH_CONNECTION. Don't guess a plain interface: it could
+  # be a cloud private address backed by public NAT. A known VPN is usable.
+  candidate="$(ip -o -4 addr show dev tailscale0 scope global 2>/dev/null | awk 'NR == 1 {split($4,a,"/"); print a[1]}' || true)"
+  if [ -n "$candidate" ] && is_trusted_direct_ip "$candidate"; then
+    printf '%s' "$candidate"
+  fi
+}
 
 case "$HOST_PORT" in
   ''|*[!0-9]*) fail "Port must be numeric" ;;
@@ -186,18 +186,23 @@ finish_setup_guidance() {
 
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
-  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" != "private" ] && [ "$UPGRADE" -eq 0 ]; then
-    docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$HOST_PORT" >/dev/null ||
-      fail "Direct listener was not verified; existing access was left unchanged."
-    DIRECT_URL="http://$DIRECT_IP:$HOST_PORT"
-    OWNER_BASE="$DIRECT_URL"
-    ACCESS_MODE="direct"
-    ACCESS_STATUS="ready"
-    return
+  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
+    if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$HOST_PORT" >/dev/null; then
+      DIRECT_URL="http://$DIRECT_IP:$HOST_PORT"
+      OWNER_BASE="$DIRECT_URL"
+      ACCESS_MODE="direct"
+      ACCESS_STATUS="ready"
+      return
+    fi
   fi
   if [ "$UPGRADE" -eq 1 ]; then
     # An upgrade does not inspect or change access. Do not imply an active public route became private.
     ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
+  fi
+  if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
+    log "[install] no confirmed LAN/VPN listener; using private SSH access"
+    OWNER_BASE="http://127.0.0.1:$HOST_PORT"
+    return
   fi
   if [ "$UPGRADE" -eq 0 ]; then
     log "[install] checking temporary HTTPS owner access (existing configured access is preserved)"
@@ -402,14 +407,14 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   SAVED_DIRECT_IP="$(sed -n 's/^GC_INSTALLER_TRUSTED_IP=//p' "$INSTALL_DIR/.env")"
   if [ -n "$SAVED_DIRECT_IP" ]; then
     is_trusted_direct_ip "$SAVED_DIRECT_IP" || fail "Saved direct listener address is invalid; existing settings were preserved"
-    [ -z "$DIRECT_IP" ] || [ "$DIRECT_IP" = "$SAVED_DIRECT_IP" ] ||
-      fail "A different direct listener is already configured; existing settings were preserved"
     DIRECT_IP="$SAVED_DIRECT_IP"
   fi
 fi
-if [ "$EXISTING" -eq 1 ] && [ -n "$REQUESTED_DIRECT_IP" ]; then
-  docker port groundcontrol-web 3000/tcp 2>/dev/null | grep -Fx -- "$DIRECT_IP:$HOST_PORT" >/dev/null ||
-    fail "This instance does not have that direct listener. It was not restarted or changed."
+# A rerun never adds a listener to an existing installation. A saved
+# listener stays part of that installation across guarded upgrades.
+if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
+   [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
+  DIRECT_IP="$(detect_trusted_direct_ip)"
 fi
 if [ -n "$DIRECT_IP" ]; then
   DIRECT_BIND_LINE="      - \"$DIRECT_IP:\${HOST_PORT:-$HOST_PORT}:3000\""
