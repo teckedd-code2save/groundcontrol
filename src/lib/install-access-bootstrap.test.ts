@@ -74,3 +74,48 @@ describe('host-only installation access bootstrap', () => {
   });
 
 });
+
+describe('stable externally managed ingress', () => {
+  const stable = 'https://3003-demo.example.com';
+  const prior = 'https://dead-bridge.trycloudflare.com';
+
+  it('adopts a verified stable address over a dead quick tunnel, without changing Docker', async () => {
+    const f = fixture({
+      groundcontrol_public_url: prior, groundcontrol_publish_mode: 'quick_tunnel',
+      groundcontrol_publish_evidence: 'stale',
+    });
+    expect(await bootstrap({ ...f, externalUrl: stable + '/' })).toEqual({
+      publicUrl: stable, accessMode: 'permanent', accessStatus: 'ready', accessChanged: true,
+    });
+    expect(f.fetchUrl).toHaveBeenCalledExactlyOnceWith(stable + '/api/auth/claim',
+      expect.objectContaining({ redirect: 'error' }));
+    expect(f.values.groundcontrol_publish_mode).toBe('external');
+    expect(f.values.groundcontrol_publish_evidence).toBe('');
+    expect(f.docker).not.toHaveBeenCalled();
+    f.prisma.appConfig.upsert.mockClear();
+    expect(await bootstrap(f)).toMatchObject({ publicUrl: stable, accessChanged: false });
+    expect(f.prisma.appConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it('keeps the old URL when the new address routes to the wrong instance', async () => {
+    const f = fixture({ groundcontrol_public_url: prior, groundcontrol_publish_mode: 'quick_tunnel' });
+    f.fetchUrl.mockResolvedValue({ ok: true, json: async () => ({ instanceId: 'other' }) });
+    await expect(bootstrap({ ...f, externalUrl: stable })).rejects.toThrow('exact GroundControl instance');
+    expect(f.values.groundcontrol_public_url).toBe(prior);
+    expect(f.prisma.appConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it('never overwrites a different permanent address', async () => {
+    const f = fixture({ groundcontrol_public_url: 'https://existing.example.com', groundcontrol_publish_mode: 'cloudflare' });
+    await expect(bootstrap({ ...f, externalUrl: stable })).rejects.toThrow('was not changed');
+    expect(f.fetchUrl).not.toHaveBeenCalled();
+    expect(f.prisma.appConfig.upsert).not.toHaveBeenCalled();
+  });
+
+  it.each(['https://new.trycloudflare.com', 'https://example.com/setup', 'https://example.com/?_token=secret', 'http://example.com', 'https://127.0.0.1'])('rejects an unsuitable stable URL: %s', async externalUrl => {
+    const f = fixture();
+    await expect(bootstrap({ ...f, externalUrl })).rejects.toThrow('stable HTTPS hostname');
+    expect(f.fetchUrl).not.toHaveBeenCalled();
+    expect(f.prisma.appConfig.upsert).not.toHaveBeenCalled();
+  });
+});

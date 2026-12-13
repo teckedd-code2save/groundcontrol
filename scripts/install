@@ -17,6 +17,7 @@ INSTALL_DIR="/opt/groundcontrol"
 JSON_MODE=0
 ACCESS="temporary"
 PUBLIC_URL=""
+REQUESTED_PUBLIC_URL=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -66,6 +67,7 @@ Options:
   --dir PATH           Install directory. Default: /opt/groundcontrol.
   --claim-ttl MINUTES  One-time human claim lifetime, 5-120. Default: 30.
   --private            Keep access private; do not create temporary HTTPS.
+  --public-url URL     Adopt an existing stable HTTPS ingress for this instance.
   --access MODE        temporary (default) or private.
   --json               Emit one machine-readable result on stdout; progress goes to stderr.
   --preview            Check the requested image and local upgrade prerequisites without changing the instance.
@@ -93,6 +95,9 @@ while [ "$#" -gt 0 ]; do
     --claim-ttl)
       [ "$#" -ge 2 ] || fail "--claim-ttl needs a value"
       CLAIM_TTL_MINUTES="$2"; shift 2 ;;
+    --public-url)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--public-url needs an HTTPS origin"
+      REQUESTED_PUBLIC_URL="$2"; shift 2 ;;
     --private)
       ACCESS="private"; shift ;;
     --access)
@@ -114,6 +119,11 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$ACCESS" in temporary|private) ;; *) fail "--access must be temporary or private" ;; esac
+
+if [ -n "$REQUESTED_PUBLIC_URL" ]; then
+  [ "$ACCESS" != "private" ] && [ "$UPGRADE" -eq 0 ] && [ "$UNINSTALL" -eq 0 ] && [ "$PREVIEW" -eq 0 ] || fail "--public-url must be run separately from private, upgrade, uninstall or preview"
+  [[ "$REQUESTED_PUBLIC_URL" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*/?$ ]] || fail "--public-url needs a stable HTTPS origin, without credentials, a port, path or query"
+fi
 
 case "$HOST_PORT" in
   ''|*[!0-9]*) fail "Port must be numeric" ;;
@@ -162,7 +172,7 @@ prepare_owner_access() {
     ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
   fi
   if [ "$UPGRADE" -eq 0 ]; then
-    log "[install] checking temporary HTTPS owner access (existing configured access is preserved)"
+    log "[install] checking HTTPS access to this GroundControl instance"
     local access_json
     local private_flag=""
     [ "$ACCESS" != "private" ] || private_flag="--private"
@@ -171,7 +181,12 @@ prepare_owner_access() {
       OWNER_BASE="http://127.0.0.1:$HOST_PORT"
       return
     fi
-    access_json="$(docker exec groundcontrol-web flock -n /tmp/groundcontrol-install-access.lock node /app/scripts/bootstrap-install-access.cjs $private_flag)" || fail "GroundControl is healthy, but HTTPS access could not be verified. Inspect the connector and rerun, or rerun with --private for private access. Older images need --upgrade."
+    if [ -n "$REQUESTED_PUBLIC_URL" ]; then
+      docker exec groundcontrol-web grep -q -- "--public-url" /app/scripts/bootstrap-install-access.cjs || fail "This image does not support --public-url. Upgrade first; no access settings were changed."
+      access_json="$(docker exec groundcontrol-web flock -n /tmp/groundcontrol-install-access.lock node /app/scripts/bootstrap-install-access.cjs --public-url "$REQUESTED_PUBLIC_URL")" || fail "GroundControl is healthy, but the supplied stable address was not verified or a different permanent address is saved."
+    else
+      access_json="$(docker exec groundcontrol-web flock -n /tmp/groundcontrol-install-access.lock node /app/scripts/bootstrap-install-access.cjs $private_flag)" || fail "GroundControl is healthy, but HTTPS access could not be verified. Rerun with --private for private access, or provide a stable ingress with --public-url."
+    fi
     ACCESS_CHANGED=false
     case "$access_json" in *'"accessChanged":true'*) ACCESS_CHANGED=true ;; esac
     PUBLIC_URL="$(json_string_field "$access_json" "publicUrl")"
@@ -186,6 +201,9 @@ owner_access_guidance() {
   if [ -n "$PUBLIC_URL" ]; then
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
+    if [ -n "$REQUESTED_PUBLIC_URL" ] && [ "$ACCESS_CHANGED" = true ]; then
+      log "Stable address saved. If you previously connected GitHub or agents, update their endpoints once."
+    fi
     log "You can close this SSH session. GroundControl continues running on the server."
   else
     [ "$ACCESS_MODE" != "unchanged" ] || log "Existing publishing settings were preserved; public access was not checked by this upgrade."

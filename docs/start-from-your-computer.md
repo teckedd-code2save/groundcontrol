@@ -76,6 +76,18 @@ The implemented permanent options use a domain you control:
 
 Existing access is retained until replacement HTTPS, instance identity and OAuth/MCP discovery checks pass. Discovery is not a substitute for testing a real agent login and operation. Verify that yourself before treating the permanent route as production-ready.
 
+### Use a stable HTTPS address from your host
+
+If your VPS provider or reverse proxy already gives your machine a persistent HTTPS address, point it at GroundControl's loopback port (3003 by default). Do not bind the management port directly to the internet. Then run the installer on the server with that HTTPS origin:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash -s -- --public-url https://your-stable-host.example
+```
+
+This verifies the address reaches this exact GroundControl instance before saving it. It does not restart a healthy instance, buy a domain, publish a port, or replace a different saved permanent address. For example, [InstaBox published ports](https://instabox.sh/docs/access/ports) keep the same URL after stop/start. Verify that the proxy can reach your loopback port, and use an HTTPS endpoint reachable by GitHub if you need webhooks. GroundControl still requires sign-in; the forwarding address itself is public.
+
+If you are moving from a temporary address, check sign-in, the GitHub App's webhook and callback URLs, and the MCP connection once before retiring the old route. Restart the server and verify the same address and webhook again. Stability of the address doesn't guarantee availability if the machine or provider is down.
+
 ### Private-only access and recovery
 
 ```bash
