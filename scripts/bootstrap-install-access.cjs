@@ -3,13 +3,13 @@
 const NAME = 'groundcontrol-quick-tunnel';
 const URL_KEY = 'groundcontrol_public_url';
 const MODE_KEY = 'groundcontrol_publish_mode';
-async function bootstrap({ prisma, docker, privateOnly = false, fetchUrl = fetch, sleep = (ms) => new Promise(r => setTimeout(r, ms)) }) {
+async function bootstrap({ prisma, docker, privateOnly = false, externalUrl = '', fetchUrl = fetch, sleep = (ms) => new Promise(r => setTimeout(r, ms)) }) {
   const get = async key => (await prisma.appConfig.findUnique({ where: { key } }))?.value || '';
   const id = await get('groundcontrol_instance_id');
   if (!id) throw new Error('Instance identity missing. Run the claim initializer first.');
   const oldUrl = await get(URL_KEY);
   const oldMode = await get(MODE_KEY);
-  if (privateOnly || oldMode === 'private') {
+  if (privateOnly || (oldMode === 'private' && !externalUrl)) {
     if (privateOnly && !oldMode && !oldUrl) await prisma.appConfig.upsert({ where: { key: MODE_KEY }, create: { key: MODE_KEY, value: 'private' }, update: {} });
     return { publicUrl: '', accessMode: 'private', accessStatus: 'private', accessChanged: privateOnly && !oldMode && !oldUrl };
   }
@@ -22,6 +22,32 @@ async function bootstrap({ prisma, docker, privateOnly = false, fetchUrl = fetch
       const response = await fetchUrl(`${url}/api/auth/claim`, { redirect: 'error', cache: 'no-store', signal: AbortSignal.timeout(8000) });
       return response.ok && (await response.json()).instanceId === id;
     } catch { return false; }
+  }
+  async function savePublicAccess(publicUrl, mode) {
+    await prisma.$transaction(async tx => {
+      const currentUrl = (await tx.appConfig.findUnique({ where: { key: URL_KEY } }))?.value || '';
+      const currentMode = (await tx.appConfig.findUnique({ where: { key: MODE_KEY } }))?.value || '';
+      if (currentUrl !== oldUrl || currentMode !== oldMode) throw new Error('Publishing settings changed during bootstrap. Existing settings preserved; inspect access before retrying.');
+      for (const [key, value] of [[URL_KEY, publicUrl], [MODE_KEY, mode], ['groundcontrol_publish_evidence', '']]) {
+        await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
+      }
+    });
+  }
+  if (externalUrl) {
+    const candidate = new URL(externalUrl);
+    if (candidate.protocol !== 'https:' || candidate.username || candidate.password
+      || candidate.pathname !== '/' || candidate.search || candidate.hash || candidate.port
+      || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(candidate.hostname)
+      || /(^|\.)trycloudflare\.com$/i.test(candidate.hostname.replace(/\.$/, ''))) {
+      throw new Error('Enter a stable HTTPS hostname without a port, credentials, path or query.');
+    }
+    if (oldUrl && oldMode !== 'quick_tunnel' && !(oldMode === 'external' && oldUrl === candidate.origin)) {
+      throw new Error('An existing permanent address is configured. It was not changed.');
+    }
+    if (!await verify(candidate.origin)) throw new Error('The supplied address did not reach this exact GroundControl instance. Existing access was not changed.');
+    const changed = oldUrl !== candidate.origin || oldMode !== 'external';
+    if (changed) await savePublicAccess(candidate.origin, 'external');
+    return { publicUrl: candidate.origin, accessMode: 'permanent', accessStatus: 'ready', accessChanged: changed };
   }
   if (oldUrl) {
     if (!await verify(oldUrl)) throw new Error('Saved public access could not be verified. It was not changed. Inspect it or rerun with --private.');
@@ -46,14 +72,7 @@ async function bootstrap({ prisma, docker, privateOnly = false, fetchUrl = fetch
     await sleep(2000);
   }
   if (!publicUrl) throw new Error('Temporary HTTPS could not be verified. Connector retained for inspection; rerun to recover or use --private.');
-  await prisma.$transaction(async tx => {
-    const currentUrl = (await tx.appConfig.findUnique({ where: { key: URL_KEY } }))?.value || '';
-    const currentMode = (await tx.appConfig.findUnique({ where: { key: MODE_KEY } }))?.value || '';
-    if (currentUrl !== oldUrl || currentMode !== oldMode) throw new Error('Publishing settings changed during bootstrap. Existing settings preserved; inspect access before retrying.');
-    for (const [key, value] of [[URL_KEY, publicUrl], [MODE_KEY, 'quick_tunnel']]) {
-      await tx.appConfig.upsert({ where: { key }, create: { key, value }, update: { value } });
-    }
-  });
+  await savePublicAccess(publicUrl, 'quick_tunnel');
   return { publicUrl, accessMode: 'quick_tunnel', accessStatus: 'ready', accessChanged: true };
 }
 module.exports = { bootstrap };
@@ -67,7 +86,8 @@ if (require.main === module) {
     if (result.error || result.status !== 0) throw new Error(`Docker ${args[0]} failed; inspect the host and retry.`);
     return `${result.stdout || ''}${result.stderr || ''}`;
   };
-  bootstrap({ prisma, docker, privateOnly: process.argv.includes('--private') }).then(result => process.stdout.write(JSON.stringify(result) + '\n'))
-    .catch(() => { console.error('Temporary/public HTTPS could not be verified. Existing access was not rotated. Inspect the connector or rerun installer with --private for private access.'); process.exitCode = 1; })
+  const externalIndex = process.argv.indexOf('--public-url');
+  bootstrap({ prisma, docker, privateOnly: process.argv.includes('--private'), externalUrl: externalIndex < 0 ? '' : process.argv[externalIndex + 1] }).then(result => process.stdout.write(JSON.stringify(result) + '\n'))
+    .catch(() => { console.error(externalIndex < 0 ? 'Temporary/public HTTPS could not be verified. Existing access was not rotated.' : 'The stable HTTPS address could not be adopted. Confirm it reaches this instance and no different permanent address is already saved. Existing access was not changed.'); process.exitCode = 1; })
     .finally(() => prisma.$disconnect());
 }
