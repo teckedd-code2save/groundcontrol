@@ -17,10 +17,12 @@ INSTALL_DIR="/opt/groundcontrol"
 JSON_MODE=0
 ACCESS="auto"
 DIRECT_IP=""
+DIRECT_ADDRESS=""
+DIRECT_PORT="8000"
+LEGACY_DIRECT=0
 DIRECT_URL=""
 DIRECT_BIND_LINE=""
 PUBLIC_URL=""
-PUBLIC_IP=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -77,8 +79,9 @@ Options:
   --uninstall          Remove the GroundControl runtime while preserving data and install files.
   -h, --help           Show this help.
 
-Setup prefers a trusted LAN or VPN address and otherwise uses loopback.
-Temporary public HTTPS is opt-in. Add a domain and HTTPS later if needed.
+A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
+Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
+Temporary public HTTPS is opt-in; unavailable direct access falls back to SSH.
 USAGE
 }
 
@@ -128,6 +131,58 @@ is_trusted_direct_ip() {
     { [ "$a" -eq 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; }
 }
 
+is_public_ipv4() {
+  local addr="$1" a b c d
+  [[ "$addr" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+  IFS=. read -r a b c d <<< "$addr"
+  [ "$a" -gt 0 ] && [ "$a" -lt 224 ] && [ "$a" -ne 127 ] &&
+    [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+  ! is_trusted_direct_ip "$addr" || return 1
+  case "$a.$b.$c" in
+    169.254.*|192.0.0|192.0.2|192.88.99|198.18.*|198.19.*|198.51.100|203.0.113) return 1 ;;
+  esac
+}
+
+detect_box_http() {
+  command -v ip >/dev/null 2>&1 && command -v ss >/dev/null 2>&1 || return 0
+  local client client_port server server_port requested dev address listeners published
+  read -r client client_port server server_port <<< "${SSH_CONNECTION:-}"
+  requested="${GC_INSTALLER_SSH_ADDRESS:-}"
+  # On NAT-backed VPSs only use the public IP supplied as the SSH destination,
+  # bound to the local interface that actually accepted that SSH connection.
+  if is_public_ipv4 "$requested" && { is_trusted_direct_ip "$server" || [ "$requested" = "$server" ]; } &&
+     ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$server" >/dev/null; then
+    DIRECT_IP="$server"
+    DIRECT_ADDRESS="$requested"
+  elif is_public_ipv4 "$server" &&
+     ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$server" >/dev/null; then
+    DIRECT_IP="$server"
+    DIRECT_ADDRESS="$server"
+  else
+    dev="$(ip -4 route show default | awk '{for(i=1;i<NF;i++)if($i=="dev")print $(i+1)}' | sort -u)"
+    if [[ "$dev" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+      address="$(ip -o -4 addr show dev "$dev" scope global | awk '{split($4,a,"/"); print a[1]}')"
+      if is_public_ipv4 "$address"; then
+        DIRECT_IP="$address"
+        DIRECT_ADDRESS="$address"
+      fi
+    fi
+    if [ -z "$DIRECT_IP" ]; then
+      DIRECT_IP="$(detect_trusted_direct_ip)"
+      DIRECT_ADDRESS="$DIRECT_IP"
+    fi
+  fi
+  [ -n "$DIRECT_IP" ] || return 0
+  listeners="$(ss -H -ltn 'sport = :8000')" || listeners=unknown
+  published="$(docker ps --format '{{.Ports}}')" || published=unknown
+  if [ -n "$listeners" ] || [ "$published" = unknown ] || grep -Eq ':8000->' <<< "$published"; then
+    log "[install] TCP 8000 is unavailable or in use; leaving it alone and using private SSH access"
+    DIRECT_IP=""; DIRECT_ADDRESS=""
+  else
+    log "[install] binding dashboard HTTP to $DIRECT_IP:8000; restrict this port to your trusted network"
+  fi
+}
+
 detect_trusted_direct_ip() {
   command -v ip >/dev/null 2>&1 || return 0
   local client client_port server server_port candidate
@@ -144,147 +199,6 @@ detect_trusted_direct_ip() {
     printf '%s' "$candidate"
   fi
 }
-
-# Only auto-select an address actually assigned to the default-route interface.
-# A NAT egress address is not evidence that the VM owns a public listener.
-is_public_ipv4() {
-  local addr="$1" a b c d
-  [[ "$addr" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
-  IFS=. read -r a b c d <<< "$addr"
-  (( a > 0 && a < 224 && b <= 255 && c <= 255 && d <= 255 )) || return 1
-  case "$a.$b.$c" in
-    10.*|127.*|169.254.*|172.1[6-9].*|172.2[0-9].*|172.3[01].*|192.168.*|192.0.0|192.0.2|192.88.99|198.18.*|198.19.*|198.51.100|203.0.113) return 1 ;;
-  esac
-  if (( a == 100 && b >= 64 && b <= 127 )); then return 1; fi
-}
-
-detect_public_ip() {
-  command -v ip >/dev/null 2>&1 || return 0
-  local routes dev candidate found=""
-  routes="$(ip -4 route show default 2>/dev/null)" || return 0
-  dev="$(printf '%s\n' "$routes" | awk '$1=="default" { for (i=2;i<NF;i++) if ($i=="dev") print $(i+1) }' | sort -u)"
-  [[ "$dev" =~ ^[A-Za-z0-9_:.@-]+$ ]] || return 0
-  while IFS= read -r candidate; do
-    if is_public_ipv4 "$candidate"; then
-      [ -z "$found" ] || return 0
-      found="$candidate"
-    fi
-  done < <(ip -o -4 addr show dev "$dev" scope global 2>/dev/null | awk '{split($4,a,"/"); print a[1]}')
-  printf '%s' "$found"
-}
-
-# Use the standard Caddy service and site directory so application domains can
-# later share port 443. Never overwrite an existing proxy or alter a firewall.
-provision_box_ip_proxy() (
-  local address="$1" socket_list archive digest arch work armed=0
-  [ "$(id -u)" -eq 0 ] && [ -d /run/systemd/system ] || exit 1
-  for tool in curl systemctl ss tar sha256sum flock; do command -v "$tool" >/dev/null || exit 1; done
-  exec 9>"$INSTALL_DIR/.box-ip.lock"
-  flock -n 9 || exit 1
-  if command -v caddy >/dev/null || [ -e /etc/caddy ] || [ -L /etc/caddy ] ||
-    [ -e /etc/systemd/system/caddy.service ] || [ -L /etc/systemd/system/caddy.service ] ||
-    [ -e /usr/local/bin/caddy ] || [ -L /usr/local/bin/caddy ]; then exit 1; fi
-  # ss doesn't list Docker NAT mappings when the userland proxy is disabled.
-  socket_list="$(ss -H -ltn 'sport = :443 or sport = :2019')" || exit 1
-  [ -z "$socket_list" ] || exit 1
-  socket_list="$(docker ps --format '{{.Ports}}')" || exit 1
-  if printf '%s\n' "$socket_list" | grep -Eq ':443->'; then exit 1; fi
-  case "$(uname -m)" in
-    x86_64) arch=amd64; digest=5b8cb7faf8726a2028ad96a66e54e6e81e8f361bc6175e5d22bbd997cc5177fb ;;
-    aarch64) arch=arm64; digest=5e377cff994fc9362a6fcf695c53f226cfca3a3ef85bd3a3687cf252d6310165 ;;
-    *) exit 1 ;;
-  esac
-  work="$(mktemp -d "$INSTALL_DIR/.box-ip.XXXXXXXX")" || exit 1
-  cleanup_box_ip() {
-    if [ "$armed" -eq 1 ]; then
-      systemctl disable --now caddy.service >/dev/null 2>&1 || true
-      rm -f /etc/systemd/system/caddy.service /usr/local/bin/caddy /etc/caddy/Caddyfile /etc/caddy/sites/groundcontrol-box-ip.caddy
-      rmdir /etc/caddy/sites /etc/caddy 2>/dev/null || true
-      systemctl daemon-reload >/dev/null 2>&1 || true
-    fi
-    rm -rf -- "$work"
-  }
-  trap cleanup_box_ip EXIT
-  trap 'exit 1' HUP INT TERM
-  archive="$work/caddy.tar.gz"
-  curl -q --proto '=https' --proto-redir '=https' --max-time 90 -fsSL \
-    "https://github.com/caddyserver/caddy/releases/download/v2.11.9/caddy_2.11.9_linux_${arch}.tar.gz" -o "$archive" || exit 1
-  printf '%s  %s\n' "$digest" "$archive" | sha256sum -c - >/dev/null || exit 1
-  tar -xOzf "$archive" caddy > "$work/caddy" || exit 1
-  chmod 0755 "$work/caddy" || exit 1
-
-  # Claim only absent paths; do not restart or replace an unrelated service.
-  mkdir /etc/caddy || exit 1
-  armed=1
-  mkdir /etc/caddy/sites || exit 1
-  install -m 0755 "$work/caddy" /usr/local/bin/caddy || exit 1
-  cat >/etc/caddy/Caddyfile <<EOF || exit 1
-{
-  admin 127.0.0.1:2019
-  default_sni $address
-  auto_https disable_redirects
-  servers {
-    protocols h1 h2
-  }
-}
-import /etc/caddy/sites/*
-EOF
-  cat >/etc/caddy/sites/groundcontrol-box-ip.caddy <<EOF || exit 1
-https://$address {
-  tls {
-    issuer acme https://acme-v02.api.letsencrypt.org/directory {
-      profile shortlived
-      disable_http_challenge
-    }
-  }
-  reverse_proxy 127.0.0.1:$HOST_PORT
-}
-EOF
-  cat >/etc/systemd/system/caddy.service <<'EOF' || exit 1
-[Unit]
-Description=Caddy HTTPS reverse proxy
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=notify
-DynamicUser=yes
-StateDirectory=groundcontrol-caddy
-Environment=XDG_DATA_HOME=/var/lib/groundcontrol-caddy
-Environment=XDG_CONFIG_HOME=/var/lib/groundcontrol-caddy
-ExecStart=/usr/local/bin/caddy run --config /etc/caddy/Caddyfile
-ExecReload=/usr/local/bin/caddy reload --config /etc/caddy/Caddyfile
-AmbientCapabilities=CAP_NET_BIND_SERVICE
-CapabilityBoundingSet=CAP_NET_BIND_SERVICE
-NoNewPrivileges=true
-Restart=on-failure
-
-[Install]
-WantedBy=multi-user.target
-EOF
-  /usr/local/bin/caddy validate --config /etc/caddy/Caddyfile >"$work/validate.log" 2>&1 || exit 1
-  systemctl daemon-reload >&2 && systemctl enable --now caddy.service >&2 || exit 1
-  # A trusted cert beside same-instance health is required before handoff.
-  # No redirect, HTTP fallback, proxy environment, or disabled TLS verification.
-  local reply attempt saved
-  for ((attempt=0; attempt<24; attempt++)); do
-    reply="$(curl -q --noproxy '*' --max-time 3 -fsS "https://$address/api/auth/claim" 2>/dev/null)" || reply=""
-    if [ "$(json_string_field "$reply" instanceId)" = "$INSTANCE_ID" ]; then
-      if ! saved="$(docker exec groundcontrol-web node /app/scripts/bootstrap-box-ip.cjs save "$address")"; then
-        # The DB commit may have succeeded before docker exec lost its output.
-        # Leave the owned route in place; a rerun can verify the saved state.
-        armed=0
-        exit 1
-      fi
-      [ "$(json_string_field "$saved" state)" = ready ] || exit 1
-      armed=0
-      printf '%s\n' "$saved"
-      exit 0
-    fi
-    sleep 2
-  done
-  exit 1
-)
 
 case "$HOST_PORT" in
   ''|*[!0-9]*) fail "Port must be numeric" ;;
@@ -329,43 +243,12 @@ finish_setup_guidance() {
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
   if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
-    if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$HOST_PORT" >/dev/null; then
-      DIRECT_URL="http://$DIRECT_IP:$HOST_PORT"
+    if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
+      DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
       OWNER_BASE="$DIRECT_URL"
       ACCESS_MODE="direct"
       ACCESS_STATUS="ready"
       return
-    fi
-  fi
-  if [ "$ACCESS" = auto ] && [ "$UPGRADE" -eq 0 ] && [ -n "$PUBLIC_IP" ]; then
-    if docker exec groundcontrol-web test -f /app/scripts/bootstrap-box-ip.cjs; then
-      local result state
-      if ! result="$(docker exec groundcontrol-web node /app/scripts/bootstrap-box-ip.cjs check "$PUBLIC_IP")"; then
-        log "[install] could not check saved access safely; using SSH without changing it"
-      else
-        state="$(json_string_field "$result" state)"
-        if [ "$state" = "empty" ]; then
-          log "[install] checking box-IP HTTPS on TCP 443"
-          if [ -f /etc/caddy/sites/groundcontrol-box-ip.caddy ]; then
-            result="$(docker exec groundcontrol-web node /app/scripts/bootstrap-box-ip.cjs save "$PUBLIC_IP")" || result=""
-          else
-            result="$(provision_box_ip_proxy "$PUBLIC_IP")" || result=""
-          fi
-        elif [ "$state" = "saved" ] || [ "$state" = "preserved" ]; then
-          result="$(docker exec groundcontrol-web node /app/scripts/bootstrap-box-ip.cjs verify "$PUBLIC_IP")" || result=""
-        fi
-        if [ "$(json_string_field "$result" state)" = ready ]; then
-          PUBLIC_URL="$(json_string_field "$result" publicUrl)"
-          ACCESS_MODE="$(json_string_field "$result" accessMode)"
-          ACCESS_STATUS="ready"
-          case "$result" in *'"accessChanged":true'*) ACCESS_CHANGED=true ;; esac
-          OWNER_BASE="$PUBLIC_URL"
-          return
-        fi
-        log "[install] box-IP HTTPS unavailable. Check incoming TCP 443, or an existing service on that port. Using SSH; no existing address was replaced."
-      fi
-    else
-      log "[install] this image lacks box-IP HTTPS setup; using SSH"
     fi
   fi
   if [ "$UPGRADE" -eq 1 ]; then
@@ -373,7 +256,7 @@ prepare_owner_access() {
     ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
   fi
   if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
-    log "[install] no verified server address; using private SSH access"
+    log "[install] no confirmed server-IP listener; using private SSH access"
     OWNER_BASE="http://127.0.0.1:$HOST_PORT"
     return
   fi
@@ -400,11 +283,10 @@ prepare_owner_access() {
 
 owner_access_guidance() {
   if [ -n "$DIRECT_URL" ]; then
-    log "Open on your trusted network: $DIRECT_URL${CLAIM_PATH:-/login}"
-    log "Keep this HTTP port off the public internet. Add a domain with HTTPS later if you need public access."
+    log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
+    log "HTTP is not encrypted. Restrict port $DIRECT_PORT to trusted access and use a domain with HTTPS for public sign-in. No firewall rules were changed."
   elif [ -n "$PUBLIC_URL" ]; then
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
-    [ "$ACCESS_MODE" != "box_ip" ] || log "This HTTPS address is stable while the server keeps its IP. You can add a custom domain later."
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
   else
@@ -578,23 +460,33 @@ if [ "$EXISTING_HEALTHY" -eq 1 ]; then
 fi
 
 if [ -f "$INSTALL_DIR/.env" ]; then
-  SAVED_DIRECT_IP="$(sed -n 's/^GC_INSTALLER_TRUSTED_IP=//p' "$INSTALL_DIR/.env")"
-  if [ -n "$SAVED_DIRECT_IP" ]; then
-    is_trusted_direct_ip "$SAVED_DIRECT_IP" || fail "Saved direct listener address is invalid; existing settings were preserved"
-    DIRECT_IP="$SAVED_DIRECT_IP"
+  DIRECT_IP="$(sed -n 's/^GC_INSTALLER_HTTP_IP=//p' "$INSTALL_DIR/.env")"
+  DIRECT_ADDRESS="$(sed -n 's/^GC_INSTALLER_HTTP_ADDRESS=//p' "$INSTALL_DIR/.env")"
+  if [ -n "$DIRECT_IP" ] || [ -n "$DIRECT_ADDRESS" ]; then
+    { is_trusted_direct_ip "$DIRECT_IP" || is_public_ipv4 "$DIRECT_IP"; } &&
+    { is_trusted_direct_ip "$DIRECT_ADDRESS" || is_public_ipv4 "$DIRECT_ADDRESS"; } ||
+      fail "Saved HTTP listener address is invalid; existing settings were preserved"
+  else
+    DIRECT_IP="$(sed -n 's/^GC_INSTALLER_TRUSTED_IP=//p' "$INSTALL_DIR/.env")"
+    if [ -n "$DIRECT_IP" ]; then
+      is_trusted_direct_ip "$DIRECT_IP" || fail "Saved direct listener address is invalid; existing settings were preserved"
+      DIRECT_ADDRESS="$DIRECT_IP"
+      DIRECT_PORT="$HOST_PORT"
+      LEGACY_DIRECT=1
+    fi
   fi
-  PUBLIC_IP="$(sed -n 's/^GC_INSTALLER_PUBLIC_IP=//p' "$INSTALL_DIR/.env")"
-  if [ -n "$PUBLIC_IP" ]; then is_public_ipv4 "$PUBLIC_IP" || fail "Saved box IP is invalid; existing settings were preserved"; fi
 fi
-# A rerun never adds a listener to an existing installation. A saved
-# listener stays part of that installation across guarded upgrades.
+# Only a fresh auto install adds the listener; upgrades keep existing binds.
 if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
    [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
-  DIRECT_IP="$(detect_trusted_direct_ip)"
-  if [ -z "$DIRECT_IP" ]; then PUBLIC_IP="$(detect_public_ip)"; fi
+  detect_box_http
 fi
 if [ -n "$DIRECT_IP" ]; then
-  DIRECT_BIND_LINE="      - \"$DIRECT_IP:\${HOST_PORT:-$HOST_PORT}:3000\""
+  if [ "$LEGACY_DIRECT" -eq 1 ]; then
+    DIRECT_BIND_LINE="      - \"$DIRECT_IP:\${HOST_PORT:-$HOST_PORT}:3000\""
+  else
+    DIRECT_BIND_LINE="      - \"$DIRECT_IP:$DIRECT_PORT:3000\""
+  fi
 fi
 
 TARGET_REF="$IMAGE_REPO:$VERSION"
@@ -603,19 +495,6 @@ if [ -z "$CURRENT_EFFECTIVE" ]; then CURRENT_EFFECTIVE="$CURRENT_REF"; fi
 if [ -z "$CURRENT_EFFECTIVE" ]; then CURRENT_EFFECTIVE="none"; fi
 
 if [ "$UNINSTALL" -eq 1 ]; then
-  box_site=/etc/caddy/sites/groundcontrol-box-ip.caddy
-  if [ -n "$PUBLIC_IP" ] && [ -f "$box_site" ]; then
-    box_backup="$(mktemp "$INSTALL_DIR/.box-ip-uninstall.XXXXXXXX")" || fail "Could not prepare box-IP access for removal"
-    if ! cp "$box_site" "$box_backup" || ! rm -f "$box_site"; then
-      rm -f "$box_backup"
-      fail "Could not remove the box-IP access route"
-    fi
-    if ! systemctl reload caddy.service; then
-      mv "$box_backup" "$box_site"
-      fail "Caddy did not reload; the box-IP route was restored and GroundControl was not removed"
-    fi
-    rm -f "$box_backup"
-  fi
   docker rm -f groundcontrol-quick-tunnel >/dev/null 2>&1 || true
   for name in $(docker ps -a --format '{{.Names}}' | grep '^gc-control-plane-' || true); do
     docker rm -f "$name" >/dev/null 2>&1 || true
@@ -763,8 +642,8 @@ if [ ! -f "$INSTALL_DIR/.env" ]; then
 JWT_SECRET=$JWT_SECRET
 GROUNDCONTROL_SECRET=$GC_SECRET
 HOST_PORT=$HOST_PORT
-GC_INSTALLER_TRUSTED_IP=${DIRECT_IP:-}
-GC_INSTALLER_PUBLIC_IP=${PUBLIC_IP:-}
+GC_INSTALLER_HTTP_IP=${DIRECT_IP:-}
+GC_INSTALLER_HTTP_ADDRESS=${DIRECT_ADDRESS:-}
 EOF
   )
   chmod 600 "$INSTALL_DIR/.env"
@@ -779,9 +658,6 @@ else
   fi
   if ! grep -q '^HOST_PORT=' "$INSTALL_DIR/.env"; then
     printf 'HOST_PORT=%s\n' "$HOST_PORT" >> "$INSTALL_DIR/.env"
-  fi
-  if [ -n "${DIRECT_IP:-}" ] && ! grep -q '^GC_INSTALLER_TRUSTED_IP=' "$INSTALL_DIR/.env"; then
-    printf 'GC_INSTALLER_TRUSTED_IP=%s\n' "$DIRECT_IP" >> "$INSTALL_DIR/.env"
   fi
 fi
 unset GC_SECRET

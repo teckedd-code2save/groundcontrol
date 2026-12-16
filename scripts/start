@@ -214,7 +214,7 @@ if [ "$MODE" = remote ]; then
   printf 'Connecting to %s using your SSH settings…\n' "$TARGET"
   ssh "${SSH_ARGS[@]}" -M -N -f "$TARGET" || fail "SSH connection failed. Check the address and account. If this server uses a specific key, rerun setup and enter its path, or use --remote user@server -i /path/to/key. Saved SSH aliases and agent keys remain supported."
   if [ "$PRIVATE" -eq 0 ]; then
-    printf 'Setup will use a trusted server address if available, or open a private SSH link. You can add HTTPS later.\n'
+    printf 'Setup will use the server IP on port 8000 if reachable, or open a private SSH link. You can add HTTPS later.\n'
   fi
   ui_step 2 'Prepare GroundControl and access'
   printf 'Installing GroundControl on %s…\n' "$TARGET"
@@ -237,12 +237,13 @@ fetch "$base/install.sha256" "$task_dir/install.sha256"
 (cd "$task_dir" && sha256sum -c install.sha256) >&2
 version="$1"
 private="$3"
+address="$4"
 set -- --version "$version" --json
 [ "$private" = 0 ] || set -- "$@" --private
-if [ "$(id -u)" = 0 ]; then bash "$task_dir/install" "$@";
-else sudo -n env SSH_CONNECTION="${SSH_CONNECTION:-}" bash "$task_dir/install" "$@"; fi
+if [ "$(id -u)" = 0 ]; then GC_INSTALLER_SSH_ADDRESS="$address" bash "$task_dir/install" "$@";
+else sudo -n env SSH_CONNECTION="${SSH_CONNECTION:-}" GC_INSTALLER_SSH_ADDRESS="$address" bash "$task_dir/install" "$@"; fi
 REMOTE
-  RESULT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "sh -s -- $(quote "$VERSION") $(quote "$INSTALLER_REF") $(quote "$PRIVATE")" < "$CONTROL_DIR/install.sh") || fail "Server setup could not finish. Your SSH connection will close; rerun this command after correcting the message above."
+  RESULT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "sh -s -- $(quote "$VERSION") $(quote "$INSTALLER_REF") $(quote "$PRIVATE") $(quote "${TARGET##*@}")" < "$CONTROL_DIR/install.sh") || fail "Server setup could not finish. Your SSH connection will close; rerun this command after correcting the message above."
   read_result
   ACCESS_MODE=$(field accessMode)
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = private ]; then
@@ -254,28 +255,17 @@ REMOTE
     DIRECT_INSTANCE=$(field instanceId)
     if [[ "$DIRECT_URL" =~ ^http://([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}$ ]] &&
       [ -n "$DIRECT_INSTANCE" ] &&
-      DIRECT_PROBE=$(curl --noproxy '*' -fsS --max-time 5 "$DIRECT_URL/api/auth/claim") &&
+      DIRECT_PROBE=$(curl -q --noproxy '*' -fsS --max-time 5 "$DIRECT_URL/api/auth/claim") &&
       [ "$(printf '%s' "$DIRECT_PROBE" | sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p')" = "$DIRECT_INSTANCE" ]; then
       ui_step 3 'Open GroundControl'
       [ "$STAGE" != claim_required ] || printf 'Keep this one-time setup link out of recordings and shared screenshots.\n'
       ui_link "$DIRECT_URL$PAGE"
-      printf 'Use this address on your trusted network. You can close this terminal and add HTTPS later.\n'
+      printf 'You can close this terminal. HTTP is not encrypted. Keep this port restricted and add a domain with HTTPS for public sign-in.\n'
       ui_next_steps
       exit 0
     fi
-    printf 'The server address is not reachable from this computer. Opening a private SSH connection instead.\n'
+    printf 'Could not verify the dashboard from this computer. Check the dashboard port in your firewall. Opening a private SSH connection instead.\n'
     PRIVATE=1
-  fi
-  if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = box_ip ]; then
-    BOX_URL=$(field publicUrl)
-    BOX_INSTANCE=$(field instanceId)
-    if ! { [[ "$BOX_URL" =~ ^https://([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] &&
-      [ -n "$BOX_INSTANCE" ] &&
-      BOX_PROBE=$(curl --noproxy '*' -fsS --max-time 5 "$BOX_URL/api/auth/claim") &&
-      [ "$(printf '%s' "$BOX_PROBE" | sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p')" = "$BOX_INSTANCE" ]; }; then
-      printf 'The HTTPS address is not reachable from this computer. Opening a private SSH connection instead.\n'
-      PRIVATE=1
-    fi
   fi
   if [ "$PRIVATE" -eq 0 ]; then
     PUBLIC_URL=$(field publicUrl)
@@ -290,9 +280,6 @@ REMOTE
     fi
     ui_link "$PUBLIC_URL$PAGE"
     printf 'You can close this terminal. GroundControl and its connector run on the server.\n'
-    if [ "$ACCESS_MODE" = box_ip ]; then
-      printf 'This address is stable while the server keeps its IP. Add a custom domain later if you want one.\n'
-    fi
     if [ "$ACCESS_MODE" = quick_tunnel ]; then
       ui_heading 'Temporary access: configure a permanent domain'
       printf '  Public HTTPS, not a private network link. Account required after setup.\n'

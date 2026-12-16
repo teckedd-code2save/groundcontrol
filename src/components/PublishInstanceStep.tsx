@@ -25,7 +25,7 @@ type Verification = {
 
 type PublishStatus = {
   localDesktop?: boolean;
-  mode: "private" | "caddy" | "cloudflare" | "quick_tunnel" | "box_ip";
+  mode: "private" | "caddy" | "cloudflare" | "quick_tunnel";
   publicUrl: string | null;
   claimed: boolean;
   cloudflareConfigured: boolean;
@@ -33,7 +33,7 @@ type PublishStatus = {
   lastVerification?: Verification | null;
 };
 
-type PublishMethod = "caddy" | "cloudflare" | "quick_tunnel" | "private" | "existing";
+type PublishMethod = "caddy" | "cloudflare" | "quick_tunnel" | "private";
 
 export default function PublishInstanceStep({
   onComplete,
@@ -65,14 +65,13 @@ export default function PublishInstanceStep({
       if (!preserveSelection && data.localDesktop) setMethod("private");
       setVerification(data.lastVerification || null);
       if (!preserveSelection && data.mode === "quick_tunnel") setHostname("");
-      if (!preserveSelection && data.publicUrl && data.mode !== "quick_tunnel" && data.mode !== "box_ip") {
+      if (!preserveSelection && data.publicUrl && data.mode !== "quick_tunnel") {
         try {
           const parsed = new URL(data.publicUrl);
           setHostname(parsed.hostname);
         } catch {}
       }
-      if (!preserveSelection && data.mode === "box_ip") setMethod("existing");
-      else if (!preserveSelection && data.mode && data.mode !== "private") setMethod(data.mode);
+      if (!preserveSelection && data.mode && data.mode !== "private") setMethod(data.mode);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load publish status");
     } finally {
@@ -84,7 +83,6 @@ export default function PublishInstanceStep({
     void load();
   }, []);
 
-  const hasBoxIp = status?.mode === "box_ip" && Boolean(status.publicUrl);
   const hasTemporaryAccess = status?.mode === "quick_tunnel" && Boolean(status.publicUrl);
   // Reaching this authenticated screen at the current, saved HTTPS origin
   // is enough to continue setup. It is not a new publishing verification.
@@ -92,10 +90,8 @@ export default function PublishInstanceStep({
     typeof window !== "undefined" && window.location.protocol === "https:" &&
     status?.publicUrl?.replace(/\/$/, "") === window.location.origin;
 
-  const usingBoxIp = hasBoxIp && typeof window !== "undefined" && status?.publicUrl === window.location.origin;
-
   async function publish() {
-    if (method === "existing" || (method === "quick_tunnel" && hasTemporaryAccess)) {
+    if (method === "quick_tunnel" && hasTemporaryAccess) {
       await verifyAgain();
       return;
     }
@@ -183,13 +179,6 @@ export default function PublishInstanceStep({
         </div>
       )}
       <div className="grid gap-2 sm:grid-cols-2">
-        {hasBoxIp && <MethodCard
-          active={method === "existing"}
-          icon={<ShieldCheck className="h-4 w-4" />}
-          title="Use your server IP"
-          detail="HTTPS is already set up. A custom domain is optional."
-          onClick={() => setMethod("existing")}
-        />}
         {!status?.localDesktop && <>
         <MethodCard
           active={method === "caddy"}
@@ -205,13 +194,13 @@ export default function PublishInstanceStep({
           detail="Private origin, managed DNS and HTTPS without opening the GC port."
           onClick={() => setMethod("cloudflare")}
         />
-        {!hasBoxIp && <MethodCard
+        <MethodCard
           active={method === "quick_tunnel"}
           icon={<ShieldCheck className="h-4 w-4" />}
           title={hasTemporaryAccess ? "Temporary HTTPS is already set up" : "No domain yet"}
           detail={usingTemporaryAccess ? "You’re already using this setup link. You can add a permanent address later." : hasTemporaryAccess ? "Use your existing link. Verify it below, or configure a permanent domain." : "Temporary public HTTPS for setup. Configure a permanent domain for ongoing access."}
           onClick={() => setMethod("quick_tunnel")}
-        />}
+        />
         </>}
         {!hasTemporaryAccess && <MethodCard
           active={method === "private"}
@@ -312,7 +301,7 @@ export default function PublishInstanceStep({
               ? "Keep private & verify"
               : method === "quick_tunnel"
                 ? hasTemporaryAccess ? "Verify existing access" : "Create temporary HTTPS"
-                : method === "existing" ? "Verify existing access" : "Publish & verify"}
+                : "Publish & verify"}
         </button>
       </div>
 
@@ -329,9 +318,6 @@ export default function PublishInstanceStep({
               <Copy className="h-3 w-3" /> {copied ? "Copied" : "Copy"}
             </button>
           </div>
-          {hasBoxIp && (
-            <p className="mt-3 text-xs leading-relaxed text-muted">HTTPS is already set up on your server IP. Continue to the server scan, or add a custom domain if you have one.</p>
-          )}
           {status.mode === "quick_tunnel" && (
             <div className="mt-3 space-y-2 text-xs leading-relaxed text-warning">
               <p className="font-medium">Temporary access: configure a permanent domain</p>
@@ -386,7 +372,7 @@ export default function PublishInstanceStep({
       <button
         type="button"
         onClick={onComplete}
-        disabled={working || (!verification?.ok && !usingTemporaryAccess && !usingBoxIp)}
+        disabled={working || (!verification?.ok && !usingTemporaryAccess)}
         className="w-full rounded-md border border-accent/30 bg-accent/10 py-3 text-sm font-mono text-accent hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
       >
         Continue to server scan →

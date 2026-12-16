@@ -32,7 +32,7 @@ const PUBLISH_EVIDENCE_KEY = "groundcontrol_publish_evidence";
 const QUICK_TUNNEL_CONTAINER = "groundcontrol-quick-tunnel";
 const NAMED_TUNNEL_NAME = "groundcontrol-instance";
 
-export type PublishMode = "private" | "caddy" | "cloudflare" | "quick_tunnel" | "box_ip";
+export type PublishMode = "private" | "caddy" | "cloudflare" | "quick_tunnel";
 
 export type VerificationCheck = {
   status: "ready" | "failed" | "skipped";
@@ -137,9 +137,9 @@ async function disableCaddyExposure() {
   // Retry reload even if an earlier attempt removed the route file but failed to apply it.
   const result = await execOnHost(
     [
-      "if [ -f /etc/caddy/sites/groundcontrol.caddy ] || [ -f /etc/caddy/sites/groundcontrol-box-ip.caddy ] || [ -f /etc/caddy/groundcontrol.gc-retirement-pending ]; then",
+      "if [ -f /etc/caddy/sites/groundcontrol.caddy ] || [ -f /etc/caddy/groundcontrol.gc-retirement-pending ]; then",
       "  touch /etc/caddy/groundcontrol.gc-retirement-pending || exit 1",
-      "  rm -f /etc/caddy/sites/groundcontrol.caddy /etc/caddy/sites/groundcontrol-box-ip.caddy || exit 1",
+      "  rm -f /etc/caddy/sites/groundcontrol.caddy || exit 1",
       "  command -v caddy >/dev/null 2>&1 && [ -f /etc/caddy/Caddyfile ] || exit 1",
       "  caddy validate --config /etc/caddy/Caddyfile >/dev/null 2>&1 || exit 1",
       "  caddy reload --config /etc/caddy/Caddyfile >/dev/null 2>&1 || systemctl reload caddy >/dev/null 2>&1 || rc-service caddy restart >/dev/null 2>&1 || exit 1",
@@ -595,9 +595,6 @@ export async function publishWithCaddy(input: { hostname: string }) {
 }
 
 export async function publishQuickTunnel() {
-  if (await getConfig(PUBLISH_MODE_KEY) === "box_ip") {
-    throw new HttpError("This server already has a stable HTTPS address. Keep it or add a custom domain.", 409);
-  }
   const network = await groundControlDockerNetwork();
   await stopQuickTunnel();
   await stopNamedManagementTunnel();

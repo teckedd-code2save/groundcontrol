@@ -135,7 +135,7 @@ it("reports failed Caddy retirement without rolling back the verified new URL", 
   expect(m.config.get("groundcontrol_public_url")).toBe("https://app.example.com");
   expect(m.removeTunnel).not.toHaveBeenCalled();
   const command = m.events.find(c => c.includes("rm -f /etc/caddy/sites/groundcontrol.caddy")) || m.exec.mock.calls.map(([c]) => c as string).find(c => c.includes("rm -f /etc/caddy/sites/groundcontrol.caddy"))!;
-  expect(command).toContain('[ -f /etc/caddy/sites/groundcontrol.caddy ] || [ -f /etc/caddy/sites/groundcontrol-box-ip.caddy ] || [ -f /etc/caddy/groundcontrol.gc-retirement-pending ]');
+  expect(command).toContain('[ -f /etc/caddy/sites/groundcontrol.caddy ] || [ -f /etc/caddy/groundcontrol.gc-retirement-pending ]');
   expect(command).toContain('rc-service caddy restart >/dev/null 2>&1 || exit 1');
   expect(command).not.toContain('|| true');
 });
@@ -164,13 +164,9 @@ exit "${"$"}{RELOAD_FAIL:-0}"
     run();
     expect(existsSync(join(root, "reloaded"))).toBe(false);
     writeFileSync(join(config, "sites/groundcontrol.caddy"), "# GC route");
-    writeFileSync(join(config, "sites/groundcontrol-box-ip.caddy"), "# GC IP route");
-    writeFileSync(join(config, "sites/other-app.caddy"), "# app route");
     expect(() => run("1")).toThrow();
     expect(existsSync(marker)).toBe(true);
     expect(existsSync(join(config, "sites/groundcontrol.caddy"))).toBe(false);
-    expect(existsSync(join(config, "sites/groundcontrol-box-ip.caddy"))).toBe(false);
-    expect(existsSync(join(config, "sites/other-app.caddy"))).toBe(true);
     run();
     expect(existsSync(marker)).toBe(false);
     expect(existsSync(join(root, "reloaded"))).toBe(true);

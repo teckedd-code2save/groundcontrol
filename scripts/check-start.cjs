@@ -1,4 +1,3 @@
-require("./check-box-ip.cjs");
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } = require('node:fs');
@@ -14,7 +13,7 @@ fs.appendFileSync(e.GC_TEST_LOG,JSON.stringify({name,args})+'\\n');
 const say=x=>process.stdout.write(x+'\\n');
 const result=e.GC_TEST_RESULT||JSON.stringify({stage:'claim_required',claimToken:'gc_claim_test_token',hostPort:4731,publicUrl:'https://test-owner.trycloudflare.com',accessMode:'quick_tunnel',accessStatus:'ready'});
 if(name==='sleep') process.exit(0);
-if(name==='curl') {if(e.GC_TEST_CURL_FAIL)process.exit(7);say(JSON.stringify({instanceId:e.GC_TEST_CURL_INSTANCE}));process.exit(0);}
+if(name==='curl') {if(e.GC_TEST_CURL_FAIL)process.exit(7);say('{}');process.exit(0);}
 if(name==='ssh') {
  if(args.includes('-M')) process.exit(e.GC_TEST_SSH_FAIL?255:0);
  if(args.includes('-O')) {
@@ -75,23 +74,6 @@ test('default remote setup hands off verified HTTPS and exits without forwarding
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
 });
 
-const boxStart = JSON.stringify({stage:'claim_required',claimToken:'gc_claim_test_token',hostPort:4731,
-  instanceId:'gc-on-box',publicUrl:'https://93.184.216.34',accessMode:'box_ip',accessStatus:'ready'});
-
-test('box-IP claim is handed off only after the client verifies the same instance', () => {
-  const r = run(['--remote','test-server'], {GC_TEST_RESULT:boxStart,GC_TEST_CURL_INSTANCE:'gc-on-box'});
-  assert.equal(r.status,0,r.stderr);
-  assert.match(r.stdout,/https:\/\/93\.184\.216\.34\/claim#token=gc_claim_test_token/);
-  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
-});
-
-test('another instance on the box-IP route forces private SSH instead of leaking the claim', () => {
-  const r = run(['--remote','test-server'], {GC_TEST_RESULT:boxStart,GC_TEST_CURL_INSTANCE:'other-gc'});
-  assert.doesNotMatch(r.stdout,/https:\/\/93\.184\.216\.34\/claim/);
-  assert.match(r.stdout,/http:\/\/127\.0\.0\.1:3003\/claim/);
-  assert.ok(r.commands.some(c=>c.args.includes('forward')));
-});
-
 test('saved private choice uses SSH forwarding instead of requiring HTTPS',()=>{
   const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'already_claimed',hostPort:4731,accessMode:'private',publicUrl:''})});
   // Mock SSH deliberately closes after the link is handed off.
@@ -108,7 +90,7 @@ test('remote setup uses the reported server port and falls back when a local por
   assert.ok(r.commands.some(c=>c.args.includes('127.0.0.1:3004:127.0.0.1:4731')));
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
   assert.match(r.remoteScript,/sha256sum -c install.sha256/);
-  assert.ok(r.commands.some(c=>c.args.includes("sh -s -- 'latest' 'main' '1'")));
+  assert.ok(r.commands.some(c=>c.args.includes("sh -s -- 'latest' 'main' '1' 'production-alias'")));
   assert.ok(!r.commands.some(c=>c.args.some(a=>a.includes('StrictHostKeyChecking=no'))));
 });
 
@@ -210,7 +192,7 @@ test('installer next steps preserve machine-readable stdout in JSON mode',()=>{
 
 test('remote installer defaults to main independently of image version',()=>{
   const r=run(['--remote','test-server','--version','candidate']);
-  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes("sh -s -- 'candidate' 'main' '0'")));
+  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes("sh -s -- 'candidate' 'main' '0' 'test-server'")));
   assert.match(r.remoteScript,/groundcontrol\/\$2\/scripts/);
   assert.match(r.remoteScript,/fetch "\$base\/install"/);
   assert.match(r.remoteScript,/fetch "\$base\/install.sha256"/);
@@ -221,7 +203,7 @@ test('candidate launcher pins installer source and checksum to immutable commit'
   const sha='8443d4e02a38898175dd0c38cd1e1975af3640c5';
   const r=run(['--remote','test-server','--version','8443d4e','--installer-ref',sha]);
   assert.match(r.stdout,/GroundControl is reachable/);
-  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes(`sh -s -- '8443d4e' '${sha}' '0'`)));
+  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes(`sh -s -- '8443d4e' '${sha}' '0' 'test-server'`)));
 });
 
 test('invalid installer refs and local use are rejected before connection or launch',()=>{

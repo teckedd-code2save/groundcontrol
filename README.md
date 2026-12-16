@@ -20,9 +20,9 @@ If you are already signed in as root, use `bash` instead of `sudo bash`.
 2. Open the printed setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
 3. Finish the server scan and choose **Deploy your first app**. No AI account is needed.
 
-On a fresh Linux VPS with a public IPv4 assigned to its network interface, setup tries the server IP over HTTPS. No domain or Cloudflare account is needed. Keep the IP assigned to keep the same address. Setup uses a confirmed LAN/VPN address on trusted networks, or prints private SSH instructions when direct access is unavailable. [Add a custom domain later](docs/start-from-your-computer.md#moving-to-a-permanent-address). App addresses are separate.
+On a fresh VPS, open `http://<server-ip>:8000`. The address stays the same while the server keeps its IP. No domain or tunnel is needed. When direct access isn't available, use the printed SSH instructions. [Add HTTPS and a domain later](docs/start-from-your-computer.md#moving-to-a-permanent-address).
 
-**Firewall:** Keep SSH reachable from your computer (normally TCP 22). For box-IP HTTPS, allow inbound TCP 443 at the provider and host firewalls before installing; GroundControl does not edit firewall rules. Temporary tunnel setup needs outbound connectivity, not an inbound web port. For a direct public site through Caddy, allow TCP 80 and 443 at the cloud and server firewalls when you configure that site. Do not expose port 3003 to the public internet; restrict it to the trusted network for direct setup. Do not publish database ports or internal Compose services.
+**Firewall:** Restrict TCP 8000 to your trusted IPs or private network before use. HTTP does not encrypt sign-in or session traffic. Use HTTPS for public access and integrations. GroundControl does not change the firewall or expose port 3003.
 
 ### From your computer
 
