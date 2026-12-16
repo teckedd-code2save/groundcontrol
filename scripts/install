@@ -22,11 +22,8 @@ DIRECT_PORT="8000"
 LEGACY_DIRECT=0
 DIRECT_URL=""
 DIRECT_BIND_LINE=""
+DIRECT_PROBLEM="no_address"
 PUBLIC_URL=""
-BROWSER_URL="${GC_INSTALLER_BROWSER_URL:-}"
-unset GC_INSTALLER_BROWSER_URL
-BROWSER_ORIGIN=""
-BROWSER_TOKEN=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -85,9 +82,7 @@ Options:
 
 A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
 Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
-Temporary public HTTPS is opt-in. The SSH launcher can forward private access.
-On cloud sandboxes, set GC_INSTALLER_BROWSER_URL to the private HTTPS
-forward for the dashboard loopback port (3003 by default).
+Temporary public HTTPS and private SSH access are opt-in.
 USAGE
 }
 
@@ -183,7 +178,7 @@ detect_box_http() {
   published="$(docker ps --format '{{.Ports}}')" || published=unknown
   if [ -n "$listeners" ] || [ "$published" = unknown ] || grep -Eq ':8000->' <<< "$published"; then
     log "[install] TCP 8000 is unavailable or in use; leaving it alone and using private SSH access"
-    DIRECT_IP=""; DIRECT_ADDRESS=""
+    DIRECT_IP=""; DIRECT_ADDRESS=""; DIRECT_PROBLEM="port_busy"
   else
     log "[install] binding dashboard HTTP to $DIRECT_IP:8000; restrict this port to your trusted network"
   fi
@@ -221,19 +216,6 @@ case "$VERSION" in
 esac
 [ "$PREVIEW" -eq 0 ] || [ "$UNINSTALL" -eq 0 ] || fail "--preview and --uninstall cannot be combined"
 [ "$UPGRADE" -eq 0 ] || [ "$UNINSTALL" -eq 0 ] || fail "--upgrade and --uninstall cannot be combined"
-if [ -n "$BROWSER_URL" ]; then
-  [ "$JSON_MODE" -eq 0 ] && [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] &&
-    [ "$UNINSTALL" -eq 0 ] && [ "$ACCESS" = auto ] ||
-    fail "A forwarded browser URL is only supported for a normal interactive install."
-  # Accept a bare HTTPS origin or an InstaBox private port link. No credentials
-  # in the authority, arbitrary query parameters, paths or redirects.
-  browser_pattern='^(https://[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z][A-Za-z0-9-]*(:[0-9]{1,5})?)/?(\?_token=(ibp_[A-Za-z0-9_-]+))?$'
-  [[ "$BROWSER_URL" =~ $browser_pattern ]] ||
-    fail "Provide the forwarded HTTPS origin or InstaBox private port link, not a page URL."
-  BROWSER_ORIGIN="${BASH_REMATCH[1]}"
-  BROWSER_TOKEN="${BASH_REMATCH[4]}"
-fi
-
 
 [ "$(uname -s 2>/dev/null || true)" = "Linux" ] || fail "This installer currently supports Linux hosts"
 
@@ -261,29 +243,19 @@ finish_setup_guidance() {
 
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
-  if [ -n "$BROWSER_ORIGIN" ]; then
-    local probe
-    # Read HTTPS with no redirects; send the proxy credential on stdin so it
-    # does not appear in curl arguments. The GroundControl claim is never sent.
-    if ! probe="$(
-      if [ -n "$BROWSER_TOKEN" ]; then
-        printf 'header = "Authorization: Bearer %s"\n' "$BROWSER_TOKEN"
-      fi | curl -q --config - --proto '=https' -fsS --max-time 10 "$BROWSER_ORIGIN/api/auth/claim"
-    )" || [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
-      fail "GroundControl is healthy, but the forwarded URL did not reach this instance. Point your cloud port forward at TCP $HOST_PORT and rerun. No reset is needed."
-    fi
-    OWNER_BASE="$BROWSER_ORIGIN"
-    PUBLIC_URL="$BROWSER_ORIGIN"
-    ACCESS_MODE="forwarded"
-    ACCESS_STATUS="ready"
-    return
-  fi
   if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
     if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
       DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
       OWNER_BASE="$DIRECT_URL"
       ACCESS_MODE="direct"
       ACCESS_STATUS="ready"
+      if [ "$JSON_MODE" -ne 1 ]; then
+        local probe
+        if ! probe="$(curl -q --noproxy '*' -fsS --max-time 5 "http://$DIRECT_IP:$DIRECT_PORT/api/auth/claim")" ||
+          [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
+          fail "GroundControl is running but its dashboard did not answer on TCP $DIRECT_PORT. Check the port and rerun the same install command. No reset is needed."
+        fi
+      fi
       return
     fi
   fi
@@ -292,8 +264,12 @@ prepare_owner_access() {
     ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
   fi
   if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
-    if [ "$JSON_MODE" -eq 0 ]; then
-      fail "GroundControl is healthy, but this host has no usable browser address. On a cloud sandbox forward TCP $HOST_PORT over HTTPS and rerun with GC_INSTALLER_BROWSER_URL set to that link. On an SSH host use the GroundControl launcher from your computer. No reset is needed."
+    ACCESS_STATUS="unavailable"
+    if [ "$JSON_MODE" -ne 1 ]; then
+      if [ "$DIRECT_PROBLEM" = "port_busy" ]; then
+        fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
+      fi
+      fail "No reachable dashboard address is configured. Allow TCP 8000 from your IP in the server firewall, make sure this host has a reachable IP or TCP forwarding, then rerun the same install command. No reset is needed."
     fi
     OWNER_BASE="http://127.0.0.1:$HOST_PORT"
     return
@@ -322,13 +298,9 @@ prepare_owner_access() {
 owner_access_guidance() {
   if [ -n "$DIRECT_URL" ]; then
     log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
-    log "HTTP is not encrypted. Restrict port $DIRECT_PORT to trusted access and use a domain with HTTPS for public sign-in. No firewall rules were changed."
+    log "If the link doesn't open, allow TCP $DIRECT_PORT from your IP in the server firewall and retry the link or rerun this command."
+    log "HTTP is not encrypted. Use HTTPS for public sign-in. No firewall rules were changed."
   elif [ -n "$PUBLIC_URL" ]; then
-    if [ "$ACCESS_MODE" = "forwarded" ] && [ -n "$BROWSER_TOKEN" ]; then
-      log "First, open this private access link in your browser:"
-      log "  $BROWSER_URL"
-      log "Then, in the same browser, use the GroundControl link below."
-    fi
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
@@ -520,9 +492,15 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   fi
 fi
 # Only a fresh auto install adds the listener; upgrades keep existing binds.
-if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] && [ -z "$BROWSER_ORIGIN" ] &&
+if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
    [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
   detect_box_http
+  # A busy port is fixable. Do not persist a loopback-only install that
+  # would prevent the same command from picking up the freed port.
+  [ "$DIRECT_PROBLEM" != port_busy ] || fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
+  if [ -z "$DIRECT_IP" ] && { [ "$JSON_MODE" -eq 0 ] || [ -n "${GC_INSTALLER_SSH_ADDRESS:-}" ]; }; then
+    fail "No routable server IPv4 was detected. Use a server with a reachable IPv4. Allow TCP 8000 from your IP, then rerun the same command."
+  fi
 fi
 if [ -n "$DIRECT_IP" ]; then
   if [ "$LEGACY_DIRECT" -eq 1 ]; then

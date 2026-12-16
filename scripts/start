@@ -247,8 +247,7 @@ REMOTE
   read_result
   ACCESS_MODE=$(field accessMode)
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = private ]; then
-    printf 'Opening GroundControl over a private SSH connection.\n'
-    PRIVATE=1
+    fail "GroundControl has no reachable dashboard address. Allow TCP 8000 from your IP and confirm your provider forwards it to this server, then rerun the same command. No reset is needed."
   fi
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = direct ]; then
     DIRECT_URL=$(field directUrl)
@@ -264,8 +263,7 @@ REMOTE
       ui_next_steps
       exit 0
     fi
-    printf 'Could not verify the dashboard from this computer. Check the dashboard port in your firewall. Opening a private SSH connection instead.\n'
-    PRIVATE=1
+    fail "GroundControl is running, but this computer couldn't reach its dashboard. Check that the dashboard port (TCP 8000 by default) is allowed from your IP in the server firewall and rerun the same command. No reset is needed."
   fi
   if [ "$PRIVATE" -eq 0 ]; then
     PUBLIC_URL=$(field publicUrl)

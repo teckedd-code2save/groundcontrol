@@ -64,11 +64,12 @@ describe("remote installer HTTPS handoff", () => {
     expect(r.calls).toContain("'main' '1'");
     expect(r.calls).toContain("-O exit");
   });
-  it("honors saved private-only mode on a default rerun", () => {
+  it("tells the operator how to retry without showing a localhost link", () => {
     const r = run({ ...fresh, stage: "already_claimed", publicUrl: "", accessMode: "private" });
-    expect(r.stdout).toContain("Opening GroundControl over a private SSH connection");
-    expect(r.stdout).toContain("http://127.0.0.1:3003/login");
-    expect(r.calls).toContain("-O forward");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Allow TCP 8000 from your IP");
+    expect(r.stdout).not.toContain("127.0.0.1");
+    expect(r.calls).not.toContain("-O forward");
   });
   it("does not hand off a misleading link after installer failure", () => {
     const r = run(fresh, [], true);
@@ -84,11 +85,12 @@ it("uses a verified direct address without opening an SSH forward", () => {
   expect(r.stdout).toContain("http://192.168.12.20:8000/claim#token=gc_claim_test_only");
   expect(r.calls).not.toContain("-O forward");
 });
-it("keeps the claim on SSH if the direct IP responds as another instance", () => {
+it("withholds the setup link when the direct IP reaches a different instance", () => {
   const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:8000" }, [], false, "other");
-  expect(r.stdout).not.toContain("http://192.168.12.20:8000/claim#");
-  expect(r.calls).toContain("-O forward");
-  expect(r.stdout).toContain("http://127.0.0.1:3003/claim#");
+  expect(r.status).toBe(1);
+  expect(r.stdout).not.toContain("/claim#");
+  expect(r.calls).not.toContain("-O forward");
+  expect(r.stderr).toContain("rerun the same command");
 });
 
 it("passes the numeric SSH destination and hands off the box IP without forcing HTTPS", () => {

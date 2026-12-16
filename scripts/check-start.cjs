@@ -74,13 +74,12 @@ test('default remote setup hands off verified HTTPS and exits without forwarding
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
 });
 
-test('saved private choice uses SSH forwarding instead of requiring HTTPS',()=>{
+test('default remote install without access reports the port and prints no link',()=>{
   const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'already_claimed',hostPort:4731,accessMode:'private',publicUrl:''})});
-  // Mock SSH deliberately closes after the link is handed off.
-  assert.match(r.stderr,/server connection closed/);
-  assert.match(r.stdout,/Opening GroundControl over a private SSH connection/);
-  assert.match(r.stdout,/http:\/\/127\.0\.0\.1:3003\/login/);
-  assert.ok(r.commands.some(c=>c.args.includes('forward')));
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/Allow TCP 8000 from your IP/);
+  assert.doesNotMatch(r.stdout,/127\.0\.0\.1/);
+  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
 });
 
 test('remote setup uses the reported server port and falls back when a local port is occupied',()=>{

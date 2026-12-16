@@ -57,7 +57,7 @@ bash groundcontrol-start --remote production
 bash groundcontrol-start --remote ubuntu@YOUR_SERVER -i ~/.ssh/server_key -p 2222
 ```
 
-The launcher verifies `http://<server-ip>:8000` from your computer before handing it off. If reachable, it prints the address and exits. If not, it opens a private SSH link. Keep Terminal open only while using the SSH fallback. The default flow creates no tunnel.
+The launcher verifies `http://<server-ip>:8000` from your computer before handing it off. If reachable, it prints the address and exits. If not, it tells you to allow TCP 8000 from your IP and rerun the same command rather than showing a broken link. Keep Terminal open only if you explicitly choose private SSH access. The default flow creates no tunnel.
 
 Keep the setup link private. Its fragment contains the one-time owner claim; do not show it in recordings, screenshots or shared terminal logs. After choosing your account, use the sign-in URL without the claim fragment.
 
@@ -84,14 +84,7 @@ Before installing, restrict inbound TCP 8000 to your trusted IPs or private netw
 curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
 ```
 
-On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, use the SSH launcher; the server installer does not print a localhost claim link by default. It does not rebind existing installs. Temporary HTTPS is opt-in with `--access temporary`.
-
-### Cloud sandboxes
-
-On a cloud sandbox with no directly reachable address, use the provider's **private HTTPS port forwarding** for the loopback dashboard port (TCP 3003 by default). Supply the provider link to the Linux installer via `GC_INSTALLER_BROWSER_URL`. The installer checks that the forwarded address reaches this GroundControl instance before it displays a setup link. You can rerun against the existing install without a reset. No cloud port is published automatically.
-
-InstaBox private ports supply an access link. Open it first to unlock the port, then open the GroundControl setup link in the same browser. Keep both links out of shell history, screenshots, and logs.
-
+On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, it shows what to fix without printing a localhost setup link. A host-side check does not prove your provider firewall allows traffic from your computer; the launcher checks that from your computer. A sandbox with no routable IP or TCP forwarding cannot supply a direct-IP link. It does not rebind existing installs. Temporary HTTPS is opt-in with `--access temporary`.
 
 ### Private-only access and recovery
 
