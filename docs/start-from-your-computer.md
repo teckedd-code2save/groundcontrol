@@ -57,7 +57,7 @@ bash groundcontrol-start --remote production
 bash groundcontrol-start --remote ubuntu@YOUR_SERVER -i ~/.ssh/server_key -p 2222
 ```
 
-The launcher downloads and verifies the canonical installer on the server. It checks whether the server’s trusted network address reaches this instance from your computer. If it does, it prints that link and exits. Otherwise it opens a private SSH forward; leave Terminal open to keep that link available. Setup does not create a public tunnel by default.
+The launcher downloads and verifies the canonical installer on the server. It tests the link from your computer and closes if it reaches the right instance. If it cannot, it opens a private SSH forward; leave Terminal open while using that link. Setup does not create a public tunnel by default.
 
 Keep the setup link private. Its fragment contains the one-time owner claim; do not show it in recordings, screenshots or shared terminal logs. After choosing your account, use the sign-in URL without the claim fragment.
 
@@ -69,12 +69,18 @@ Rerunning setup reuses a working published URL rather than rotating it. It prese
 
 The temporary tunnel is an initial bridge, not a permanent GroundControl address. A GC-provided subdomain (similar to a hosted platform's default application domain) is a separate product capability and is **not available yet**. Recreating a quick tunnel does not provide that guarantee.
 
-The implemented permanent options use a domain you control:
+The installer’s box-IP HTTPS address does not require a domain. If you want to use your own domain, choose one of these paths:
 
 - **Direct HTTPS with Caddy:** create a DNS-only A record pointing to the server's public IPv4 address. Allow inbound TCP 80 and 443 in both cloud and host firewalls, with your operator's approval. GC installs/configures Caddy on supported Linux hosts but does not open those firewall rules. The current setup check does not support IPv6-only or proxied DNS. Keep the GC management port off the public internet; the HTTPS proxy can use loopback.
 - **Named Cloudflare Tunnel:** use a zone in your Cloudflare account and a securely supplied token with zone read, DNS edit and account tunnel edit permissions. Supply the account ID when the token can see more than one account. GC configures tunnel/DNS and keeps the origin private; no inbound management port is needed.
 
 Existing access is retained until replacement HTTPS, instance identity and OAuth/MCP discovery checks pass. Discovery is not a substitute for testing a real agent login and operation. Verify that yourself before treating the permanent route as production-ready.
+
+### Direct access on a public VPS
+
+For a fresh public Linux VPS, the same install command tries `https://<server-ip>` automatically when one public IPv4 is assigned to the default network interface and the server uses systemd. Allow inbound TCP 443 at the cloud and host firewalls. GroundControl uses Caddy and Let's Encrypt and retains certificate storage for automatic renewal. The internal port stays on loopback. No domain, DNS, inbound port 80, or separate command is needed for the IP link.
+
+Use a reserved or static IP if your provider might replace it. If the IP exists only at a provider NAT/proxy, or another service already owns 443, the installer does not guess or take over. It keeps access over SSH. An existing install is not silently moved to a new address.
 
 ### Direct access on a LAN or VPN
 

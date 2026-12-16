@@ -129,3 +129,17 @@ it("preserves permanent-domain selection and input when DNS setup needs a retry"
   expect(container.textContent).toContain("Publish & verify");
   expect(container.textContent).not.toContain("Create temporary HTTPS");
 });
+
+it("keeps the installer-provided IP and offers a custom domain without pre-filling it", async () => {
+  vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({
+    mode: "box_ip", publicUrl: "https://93.184.216.34", localDesktop: false,
+  }) })));
+  await act(async () => root.render(<PublishInstanceStep onComplete={() => {}} />));
+  expect(container.querySelector('a[href="https://93.184.216.34"]')).not.toBeNull();
+  expect(container.textContent).toContain("A custom domain is optional");
+  expect(container.textContent).not.toContain("Create temporary HTTPS");
+  expect(container.querySelector("#gc-publish-hostname")).toBeNull();
+  await click("I have a domain");
+  expect((container.querySelector("#gc-publish-hostname") as HTMLInputElement).value).toBe("");
+  expect(post).not.toHaveBeenCalled();
+});

@@ -1,3 +1,4 @@
+require("./check-box-ip.cjs");
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } = require('node:fs');
@@ -13,7 +14,7 @@ fs.appendFileSync(e.GC_TEST_LOG,JSON.stringify({name,args})+'\\n');
 const say=x=>process.stdout.write(x+'\\n');
 const result=e.GC_TEST_RESULT||JSON.stringify({stage:'claim_required',claimToken:'gc_claim_test_token',hostPort:4731,publicUrl:'https://test-owner.trycloudflare.com',accessMode:'quick_tunnel',accessStatus:'ready'});
 if(name==='sleep') process.exit(0);
-if(name==='curl') {if(e.GC_TEST_CURL_FAIL)process.exit(7);say('{}');process.exit(0);}
+if(name==='curl') {if(e.GC_TEST_CURL_FAIL)process.exit(7);say(JSON.stringify({instanceId:e.GC_TEST_CURL_INSTANCE}));process.exit(0);}
 if(name==='ssh') {
  if(args.includes('-M')) process.exit(e.GC_TEST_SSH_FAIL?255:0);
  if(args.includes('-O')) {
@@ -72,6 +73,23 @@ test('default remote setup hands off verified HTTPS and exits without forwarding
   assert.doesNotMatch(r.stdout,/Keep this terminal open/);
   assert.ok(!r.commands.some(c=>c.args.includes('forward')));
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
+});
+
+const boxStart = JSON.stringify({stage:'claim_required',claimToken:'gc_claim_test_token',hostPort:4731,
+  instanceId:'gc-on-box',publicUrl:'https://93.184.216.34',accessMode:'box_ip',accessStatus:'ready'});
+
+test('box-IP claim is handed off only after the client verifies the same instance', () => {
+  const r = run(['--remote','test-server'], {GC_TEST_RESULT:boxStart,GC_TEST_CURL_INSTANCE:'gc-on-box'});
+  assert.equal(r.status,0,r.stderr);
+  assert.match(r.stdout,/https:\/\/93\.184\.216\.34\/claim#token=gc_claim_test_token/);
+  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
+});
+
+test('another instance on the box-IP route forces private SSH instead of leaking the claim', () => {
+  const r = run(['--remote','test-server'], {GC_TEST_RESULT:boxStart,GC_TEST_CURL_INSTANCE:'other-gc'});
+  assert.doesNotMatch(r.stdout,/https:\/\/93\.184\.216\.34\/claim/);
+  assert.match(r.stdout,/http:\/\/127\.0\.0\.1:3003\/claim/);
+  assert.ok(r.commands.some(c=>c.args.includes('forward')));
 });
 
 test('saved private choice uses SSH forwarding instead of requiring HTTPS',()=>{
