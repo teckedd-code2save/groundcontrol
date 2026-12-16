@@ -17,6 +17,12 @@ case "$*" in
 esac
 `, { mode: 0o755 });
   writeFileSync(join(root, "ss"), '#!/bin/bash\nif [ "$FAKE_BUSY" = 1 ]; then echo LISTEN; fi\n', { mode: 0o755 });
+  writeFileSync(join(root, "curl"), `#!/bin/bash
+case "$*" in
+  *"/api/auth/claim") cat > "$FAKE_PROXY_HEADERS"; printf '{"instanceId":"%s"}' "$FAKE_PROXY_INSTANCE" ;;
+  *) exit 1 ;;
+esac
+`, { mode: 0o755 });
   writeFileSync(join(root, "docker"), `#!/bin/bash
 printf '%s\\n' "$*" >> "$FAKE_OPS"
 case "$*" in
@@ -38,10 +44,10 @@ esac
 });
 afterEach(() => { rmSync(root, { recursive: true, force: true }); });
 
-function install(args: string[] = [], ssh = "192.168.12.21 23456 192.168.12.20 22", loopback = false, overrides: Record<string, string> = {}) {
-  return spawnSync("bash", [installer, "--dir", join(root, "config"), "--json", ...args], {
+function install(args: string[] = [], ssh = "192.168.12.21 23456 192.168.12.20 22", loopback = false, overrides: Record<string, string> = {}, json = true) {
+  return spawnSync("bash", [installer, "--dir", join(root, "config"), ...(json ? ["--json"] : []), ...args], {
     encoding: "utf8", timeout: 5000,
-    env: { ...process.env, PATH: root + ":" + process.env.PATH, FAKE_OPS: join(root, "ops"),
+    env: { ...process.env, PATH: root + ":" + process.env.PATH, FAKE_OPS: join(root, "ops"), FAKE_PROXY_HEADERS: join(root, "headers"), FAKE_PROXY_INSTANCE: "gc-fixture",
       SSH_CONNECTION: ssh, FAKE_RUNNING: join(root, "running"), FAKE_LOOPBACK: loopback ? "1" : "0", FAKE_IP: "192.168.12.20", ...overrides },
   });
 }
@@ -102,4 +108,42 @@ it("uses SSH when TCP 8000 is already occupied", () => {
   expect(result.status, result.stderr).toBe(0);
   expect(JSON.parse(result.stdout)).toMatchObject({ accessMode: "private", directUrl: "" });
   expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8")).not.toContain(":8000:");
+});
+
+it("does not print a localhost claim to a remote sandbox operator", () => {
+  const result = install([], "", true, {}, false);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("forward TCP 3003 over HTTPS");
+  expect(result.stdout).not.toMatch(/127\.0\.0\.1|example-only/);
+});
+
+it("hands off an existing installation through a verified private HTTPS URL without restarting it", () => {
+  writeFileSync(join(root, "running"), "");
+  const result = install([], "", true, {
+    GC_INSTALLER_BROWSER_URL: "https://box.example/?_token=ibp_test",
+  }, false);
+  expect(result.status, result.stdout).toBe(0);
+  expect(result.stdout).toContain("https://box.example/?_token=ibp_test");
+  expect(result.stdout).toContain("https://box.example/claim#token=example-only");
+  expect(result.stdout).not.toContain("127.0.0.1");
+  expect(readFileSync(join(root, "headers"), "utf8")).toContain("Authorization: Bearer ibp_test");
+  expect(readFileSync(join(root, "ops"), "utf8")).not.toMatch(/compose up|^stop |^restart /m);
+});
+
+it("withholds the setup link when the forward reaches a different instance", () => {
+  const result = install([], "", true, {
+    GC_INSTALLER_BROWSER_URL: "https://box.example",
+    FAKE_PROXY_INSTANCE: "wrong-box",
+  }, false);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("did not reach this instance");
+  expect(result.stdout).not.toContain("example-only");
+});
+
+it("rejects credentials or paths in the forwarded browser URL", () => {
+  const result = install([], "", true, {
+    GC_INSTALLER_BROWSER_URL: "https://someone@box.example/arbitrary",
+  }, false);
+  expect(result.status).toBe(1);
+  expect(result.stdout).toContain("Provide the forwarded HTTPS origin");
 });

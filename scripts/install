@@ -23,6 +23,10 @@ LEGACY_DIRECT=0
 DIRECT_URL=""
 DIRECT_BIND_LINE=""
 PUBLIC_URL=""
+BROWSER_URL="${GC_INSTALLER_BROWSER_URL:-}"
+unset GC_INSTALLER_BROWSER_URL
+BROWSER_ORIGIN=""
+BROWSER_TOKEN=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -81,7 +85,9 @@ Options:
 
 A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
 Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
-Temporary public HTTPS is opt-in; unavailable direct access falls back to SSH.
+Temporary public HTTPS is opt-in. The SSH launcher can forward private access.
+On cloud sandboxes, set GC_INSTALLER_BROWSER_URL to the private HTTPS
+forward for the dashboard loopback port (3003 by default).
 USAGE
 }
 
@@ -215,6 +221,19 @@ case "$VERSION" in
 esac
 [ "$PREVIEW" -eq 0 ] || [ "$UNINSTALL" -eq 0 ] || fail "--preview and --uninstall cannot be combined"
 [ "$UPGRADE" -eq 0 ] || [ "$UNINSTALL" -eq 0 ] || fail "--upgrade and --uninstall cannot be combined"
+if [ -n "$BROWSER_URL" ]; then
+  [ "$JSON_MODE" -eq 0 ] && [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] &&
+    [ "$UNINSTALL" -eq 0 ] && [ "$ACCESS" = auto ] ||
+    fail "A forwarded browser URL is only supported for a normal interactive install."
+  # Accept a bare HTTPS origin or an InstaBox private port link. No credentials
+  # in the authority, arbitrary query parameters, paths or redirects.
+  browser_pattern='^(https://[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z][A-Za-z0-9-]*(:[0-9]{1,5})?)/?(\?_token=(ibp_[A-Za-z0-9_-]+))?$'
+  [[ "$BROWSER_URL" =~ $browser_pattern ]] ||
+    fail "Provide the forwarded HTTPS origin or InstaBox private port link, not a page URL."
+  BROWSER_ORIGIN="${BASH_REMATCH[1]}"
+  BROWSER_TOKEN="${BASH_REMATCH[4]}"
+fi
+
 
 [ "$(uname -s 2>/dev/null || true)" = "Linux" ] || fail "This installer currently supports Linux hosts"
 
@@ -242,6 +261,23 @@ finish_setup_guidance() {
 
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
+  if [ -n "$BROWSER_ORIGIN" ]; then
+    local probe
+    # Read HTTPS with no redirects; send the proxy credential on stdin so it
+    # does not appear in curl arguments. The GroundControl claim is never sent.
+    if ! probe="$(
+      if [ -n "$BROWSER_TOKEN" ]; then
+        printf 'header = "Authorization: Bearer %s"\n' "$BROWSER_TOKEN"
+      fi | curl -q --config - --proto '=https' -fsS --max-time 10 "$BROWSER_ORIGIN/api/auth/claim"
+    )" || [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
+      fail "GroundControl is healthy, but the forwarded URL did not reach this instance. Point your cloud port forward at TCP $HOST_PORT and rerun. No reset is needed."
+    fi
+    OWNER_BASE="$BROWSER_ORIGIN"
+    PUBLIC_URL="$BROWSER_ORIGIN"
+    ACCESS_MODE="forwarded"
+    ACCESS_STATUS="ready"
+    return
+  fi
   if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
     if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
       DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
@@ -256,7 +292,9 @@ prepare_owner_access() {
     ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
   fi
   if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
-    log "[install] no confirmed server-IP listener; using private SSH access"
+    if [ "$JSON_MODE" -eq 0 ]; then
+      fail "GroundControl is healthy, but this host has no usable browser address. On a cloud sandbox forward TCP $HOST_PORT over HTTPS and rerun with GC_INSTALLER_BROWSER_URL set to that link. On an SSH host use the GroundControl launcher from your computer. No reset is needed."
+    fi
     OWNER_BASE="http://127.0.0.1:$HOST_PORT"
     return
   fi
@@ -286,6 +324,11 @@ owner_access_guidance() {
     log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
     log "HTTP is not encrypted. Restrict port $DIRECT_PORT to trusted access and use a domain with HTTPS for public sign-in. No firewall rules were changed."
   elif [ -n "$PUBLIC_URL" ]; then
+    if [ "$ACCESS_MODE" = "forwarded" ] && [ -n "$BROWSER_TOKEN" ]; then
+      log "First, open this private access link in your browser:"
+      log "  $BROWSER_URL"
+      log "Then, in the same browser, use the GroundControl link below."
+    fi
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
@@ -477,7 +520,7 @@ if [ -f "$INSTALL_DIR/.env" ]; then
   fi
 fi
 # Only a fresh auto install adds the listener; upgrades keep existing binds.
-if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
+if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] && [ -z "$BROWSER_ORIGIN" ] &&
    [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
   detect_box_http
 fi

@@ -84,7 +84,14 @@ Before installing, restrict inbound TCP 8000 to your trusted IPs or private netw
 curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
 ```
 
-On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, it uses SSH and leaves existing services alone. It does not rebind existing installs. Temporary HTTPS is opt-in with `--access temporary`.
+On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, use the SSH launcher; the server installer does not print a localhost claim link by default. It does not rebind existing installs. Temporary HTTPS is opt-in with `--access temporary`.
+
+### Cloud sandboxes
+
+On a cloud sandbox with no directly reachable address, use the provider's **private HTTPS port forwarding** for the loopback dashboard port (TCP 3003 by default). Supply the provider link to the Linux installer via `GC_INSTALLER_BROWSER_URL`. The installer checks that the forwarded address reaches this GroundControl instance before it displays a setup link. You can rerun against the existing install without a reset. No cloud port is published automatically.
+
+InstaBox private ports supply an access link. Open it first to unlock the port, then open the GroundControl setup link in the same browser. Keep both links out of shell history, screenshots, and logs.
+
 
 ### Private-only access and recovery
 
