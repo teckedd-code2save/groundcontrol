@@ -3,17 +3,19 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { DeploymentWorkspace } from "./DeploymentWorkspace";
 
+const { push } = vi.hoisted(() => ({ push: vi.fn() }));
+vi.mock("next/navigation", () => ({ useRouter: () => ({ push }) }));
 let root: Root;
 let container: HTMLDivElement;
 let hidden = false;
 let enrolled = false;
 let scanError = false;
 const candidate = { id: "compose:shop", name: "shop", sourcePath: "/Users/me/shop", kind: "compose", evidence: ["2 services · Docker Compose"], services: [{ name: "web", containerName: "shop-web", image: "web:1", state: "running" }, { name: "database", containerName: "shop-db", image: "postgres:17", state: "running" }] };
-const project = { name: "source-app", sourcePath: "/Users/me/projects/source-app", technologies: ["JavaScript / TypeScript"], markers: ["package.json"], composePath: null };
+const project = { id: 9, slug: "source-app", name: "source-app", sourcePath: "/Users/me/projects/source-app", technologies: ["JavaScript / TypeScript"], markers: ["package.json"], composePath: null };
 const mutations: Record<string, unknown>[] = [];
 
 beforeEach(() => {
-  hidden = false; enrolled = false; scanError = false; mutations.length = 0;
+  hidden = false; enrolled = false; scanError = false; mutations.length = 0; push.mockClear();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", () => 0);
   container = document.createElement("div"); document.body.append(container); root = createRoot(container);
@@ -48,7 +50,7 @@ it("dismisses one grouped app, keeps it hidden on refresh, and restores it with 
   expect(container.textContent).toContain("View 2 services");
   await click("Dismiss shop");
   expect(container.textContent).toContain("Restore hidden (1)");
-  await click("Refresh discovery");
+  await click("Find running apps");
   expect(container.textContent).not.toContain("Track app");
   await click("Undo");
   expect(container.textContent).toContain("Track app");
@@ -56,14 +58,14 @@ it("dismisses one grouped app, keeps it hidden on refresh, and restores it with 
   expect(mutations[0]).toMatchObject({ candidateId: candidate.id, hostId: 7 });
 });
 
-it("previews a non-Compose source before explicit add and marks it as not deployed", async () => {
+it("continues from a selected folder into deployment setup without launching anything", async () => {
   await act(async () => root.render(<DeploymentWorkspace />));
-  await click("Add project"); await click("Choose a folderBrowse this computer and pick your project folder."); await click("Open folder projects"); await click("Use this folder");
+  await click("New deployment"); await click("Choose a folderBrowse this computer and pick your project folder."); await click("Open folder projects"); await click("Use this folder");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("JavaScript / TypeScript");
   expect(mutations.map((body) => body.action)).toEqual(["browse_folders", "browse_folders", "inspect_folder"]);
-  await click("Add project");
+  await click("Configure deployment");
   expect(mutations[3]).toMatchObject({ action: "add_source", sourcePath: project.sourcePath, hostId: 7 });
-  expect(container.textContent).toContain("no deployment has been started");
+  expect(push).toHaveBeenCalledWith("/projects/source-app?start=deploy");
   expect(container.textContent).not.toContain("Needs attention");
   expect(document.querySelector('[role="dialog"]')).toBeNull();
 });
@@ -71,7 +73,7 @@ it("previews a non-Compose source before explicit add and marks it as not deploy
 it("allows retry after a folder access failure without adding anything", async () => {
   scanError = true;
   await act(async () => root.render(<DeploymentWorkspace />));
-  await click("Add project"); await click("Choose a folderBrowse this computer and pick your project folder."); await click("Open folder projects"); await click("Use this folder");
+  await click("New deployment"); await click("Choose a folderBrowse this computer and pick your project folder."); await click("Open folder projects"); await click("Use this folder");
   expect(document.querySelector('[role="alert"]')?.textContent).toContain("File sharing");
   expect(document.body.textContent).not.toContain("Project found");
   scanError = false; await click("Use this folder");

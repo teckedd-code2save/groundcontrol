@@ -27,7 +27,7 @@ it("offers both sources and reviews a private GitHub project before creation", a
   const input = document.querySelector('[role="dialog"] input') as HTMLInputElement;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Customer Portal"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await click("Add project");
-  expect(posts).toEqual([{ repositoryUrl: repository.url, name: "Customer Portal", description: repository.description }]); expect(added).toHaveBeenCalledWith("Customer Portal", { id: 7, name: "Customer Portal", slug: "portal" }); expect(close).toHaveBeenCalled();
+  expect(posts).toEqual([{ repositoryUrl: repository.url, name: "Customer Portal", description: repository.description }]); expect(added).toHaveBeenCalledWith("Customer Portal", { id: 7, name: "Customer Portal", slug: "portal", repositoryUrl: repository.url }); expect(close).toHaveBeenCalled();
 });
 it("can recover a failed GitHub list and return to choosing a source without a write", async () => {
   failList = true; await render(); await click("Import from GitHub"); expect(document.querySelector('[role="alert"]')?.textContent).toContain("temporarily unavailable");
@@ -96,4 +96,17 @@ it("checks for repositories when the user returns from GitHub", async () => {
   });
   expect(sync).toHaveBeenCalledOnce();
   expect(document.body.textContent).toContain("team/portal");
+});
+
+it("hands the selected repository off to deployment setup without launching it", async () => {
+  await act(async () => root.render(<AddProjectFlow deploy hostId={3} onClose={close} onAdded={added} />));
+  expect(document.body.textContent).toContain("New deployment");
+  expect(document.body.textContent).not.toContain("Start without source code");
+  await click("Import from GitHub");
+  await click("team/portal");
+  expect(document.body.textContent).not.toContain("Purpose");
+  expect(posts).toEqual([]);
+  await click("Configure deployment");
+  expect(posts).toHaveLength(1);
+  expect(added).toHaveBeenCalledWith("Customer Portal", expect.objectContaining({ id: 7, repositoryUrl: repository.url }));
 });

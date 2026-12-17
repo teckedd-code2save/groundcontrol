@@ -7,10 +7,11 @@ import { Notice } from "./ui";
 import type { SourceProject } from "@/lib/source-discovery";
 import type { FolderListing } from "@/lib/project-folder-browser";
 
-export function AddProjectFolder({ onClose, onAdded, localDesktop, hostId, projectId, projectName, onBack }: {
+export function AddProjectFolder({ onClose, onAdded, localDesktop, hostId, projectId, projectName, onBack, deploy = false }: {
   onClose: () => void;
   onAdded: (name: string, project?: { id: number; name: string; slug: string }) => void | Promise<void>;
   onBack?: () => void;
+  deploy?: boolean;
   localDesktop?: boolean;
   hostId?: number | null;
   projectId?: number;
@@ -65,9 +66,9 @@ export function AddProjectFolder({ onClose, onAdded, localDesktop, hostId, proje
     finally { setBusy(null); }
   }
   const visibleFolders = listing?.folders.filter((folder) => folder.name.toLowerCase().includes(filter.toLowerCase())) || [];
-  return <ModalSurface open onClose={close} size="lg" title={projectId ? `Add source to ${projectName || "project"}` : projects ? "Review project" : "Choose a folder"} description={localDesktop ? "Browse this computer and choose your project folder." : "Browse the selected server and choose your project folder."} footer={<>
+  return <ModalSurface open onClose={close} size="lg" title={projectId ? `Add source to ${projectName || "project"}` : projects ? (deploy ? "Deploy from a folder" : "Review project") : "Choose a folder"} description={localDesktop ? "Browse this computer and choose your project folder." : "Browse the selected server and choose your project folder."} footer={<>
     <button type="button" disabled={!!busy} onClick={onClose} className="gc-button gc-button-quiet">Cancel</button>
-    {projects ? <button type="button" disabled={!selected || !name.trim() || !!busy} onClick={() => void add()} className="gc-button gc-button-primary"><FolderGit2 size={15} />{busy === "add" ? "Adding…" : projectId ? "Add source folder" : "Add project"}</button>
+    {projects ? <button type="button" disabled={!selected || !name.trim() || !!busy} onClick={() => void add()} className="gc-button gc-button-primary"><FolderGit2 size={15} />{busy === "add" ? "Adding…" : projectId ? "Add source folder" : deploy ? "Configure deployment" : "Add project"}</button>
       : <button type="button" disabled={!listing?.canSelect || !!listing?.error || !!busy} onClick={() => void scan()} className="gc-button gc-button-primary"><FolderGit2 size={15} />{busy === "scan" ? "Checking folder…" : "Use this folder"}</button>}
   </>}>
     {onBack && <button type="button" disabled={!!busy} onClick={onBack} className="gc-button gc-button-quiet mb-4"><ArrowLeft size={14} />Change source</button>}
@@ -89,8 +90,8 @@ export function AddProjectFolder({ onClose, onAdded, localDesktop, hostId, proje
       <h3 className="text-sm font-medium">{projects.length === 1 ? "Project found" : `${projects.length} projects found — choose one to add`}</h3>
       <fieldset className="max-h-56 space-y-2 overflow-auto" disabled={!!busy}><legend className="sr-only">Choose a project</legend>{projects.map((project) => <label key={project.sourcePath} className={`flex cursor-pointer items-start gap-3 border p-3 ${selected === project.sourcePath ? "border-accent bg-accent/5" : "border-border bg-card"}`}><input type="radio" name="source-project" value={project.sourcePath} checked={selected === project.sourcePath} onChange={() => { setSelected(project.sourcePath); setName(project.name); }} className="mt-1" /><span className="min-w-0"><span className="block text-sm font-medium">{project.name}</span><span className="mt-1 block break-all font-mono text-[10px] text-muted">{project.sourcePath}</span><span className="mt-2 block text-xs text-muted">{project.technologies.join(" · ") || "Project folder"}</span></span></label>)}</fieldset>
       {!projectId && <label className="block"><span className="gc-label">Project name</span><input disabled={!!busy} value={name} onChange={(event) => setName(event.target.value)} className="gc-field mt-2 w-full" placeholder="Customer portal" /></label>}
-      {!projectId && <label className="block"><span className="gc-label">Purpose · optional</span><textarea className="gc-field mt-2 w-full" rows={2} maxLength={2000} value={description} disabled={!!busy} onChange={(event) => setDescription(event.target.value)} placeholder="What this project is for" /></label>}
-      <p className="text-xs leading-relaxed text-muted">This connects your source folder to a project. You can add local, staging, or production deployments separately.</p>
+      {!projectId && !deploy && <label className="block"><span className="gc-label">Purpose · optional</span><textarea className="gc-field mt-2 w-full" rows={2} maxLength={2000} value={description} disabled={!!busy} onChange={(event) => setDescription(event.target.value)} placeholder="What this project is for" /></label>}
+      <p className="text-xs leading-relaxed text-muted">{deploy ? "Nothing runs until you review and deploy." : "This saves your source folder without running it."}</p>
     </div>}
   </ModalSurface>;
 }
