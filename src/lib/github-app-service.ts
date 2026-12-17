@@ -1,20 +1,16 @@
 import { decryptMaybe } from "@/lib/crypto";
+import { HttpError } from "@/lib/errors";
 import { prisma } from "@/lib/prisma";
 import {
   createGithubInstallationToken,
+  listGithubAppInstallations,
   listGithubInstallationRepositories,
   normalizeGithubRepositoryUrl,
   type GithubRepositoryPayload,
+  type GithubAppInstallationPayload,
 } from "@/lib/github-app";
 
-type InstallationPayload = {
-  id: number;
-  repository_selection?: string;
-  suspended_at?: string | null;
-  account?: { login?: string; type?: string };
-};
-
-export async function upsertGithubInstallation(connectionId: number, installation: InstallationPayload) {
+export async function upsertGithubInstallation(connectionId: number, installation: GithubAppInstallationPayload) {
   return prisma.githubInstallation.upsert({
     where: { id: String(installation.id) },
     create: {
@@ -216,6 +212,26 @@ export async function applyInferredGithubRepositoryIdentity(deploymentId: number
     linked += await reconcileGithubRepositoryDeploymentLinks(installation.id);
   }
   return { deploymentId, inferredLinks: linked };
+}
+
+export async function discoverGithubInstallations(): Promise<string[]> {
+  const connection = await prisma.githubAppConnection.findFirst({
+    orderBy: { updatedAt: "desc" },
+    select: { id: true, appId: true, privateKeyEncrypted: true },
+  });
+  if (!connection) throw new HttpError("Connect GitHub before refreshing repositories.", 400);
+  const privateKey = decryptMaybe(connection.privateKeyEncrypted);
+  if (!privateKey) throw new HttpError("GroundControl cannot read this GitHub App's private key.", 409);
+  const installations = await listGithubAppInstallations(connection.appId, privateKey);
+  const active: string[] = [];
+  for (const installation of installations) {
+    const saved = await upsertGithubInstallation(connection.id, installation);
+    if (!installation.suspended_at) active.push(saved.id);
+  }
+  if (installations.length > 0 && active.length === 0) {
+    throw new HttpError("The GitHub App is installed, but its installations are suspended.", 409);
+  }
+  return active;
 }
 
 export async function syncGithubInstallation(installationId: string) {
