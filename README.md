@@ -30,8 +30,8 @@ On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-co
 
 ## First deployment
 
-1. Choose **Deploy your first app** after onboarding, or open **Projects → Add project**. You can import your GitHub repository, choose a folder, or start without source code.
-2. Open the project and choose **Add deployment → Launch a new deployment**. Choose its environment, then follow the path for its host:
+1. Choose **Deploy your first app** after onboarding, or **Deployments → New deployment**. Pick a GitHub repository or a source folder, then continue to deployment setup. GroundControl saves the source under a project so you don’t have to create one first.
+2. From an existing project, choose **New deployment** to launch another environment. Review your configuration before anything starts.
 
    | Host | Launch path |
    | --- | --- |
@@ -43,13 +43,13 @@ On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-co
 
 Local launches currently support one image with its default command and no extra environment configuration. Source builds, multiple services and custom configuration use Linux-server templates.
 
-**Already running an app?** Choose **Add deployment → Connect an existing deployment** instead. Select the discovered app and its environment; enrollment leaves its containers and files in place. Follow the [existing-deployment walkthrough](docs/projects-and-deployments.md#connect-an-existing-deployment).
+**Already running an app?** Choose **Link a running app** from its project, or **Find running apps** in Deployments. Select the discovered app and its environment; enrollment leaves its containers and files in place. Follow the [existing-deployment walkthrough](docs/projects-and-deployments.md#connect-an-existing-deployment).
 
 ## Connect an agent
 
 After enrolling a deployment, add `https://YOUR_GROUNDCONTROL_DOMAIN/mcp` to a compatible remote MCP client and complete OAuth consent. Use a stable HTTPS address that the client can reach. Choose the deployments and permissions to grant; enrollment alone does not authorize an agent.
 
-Agents can inspect state, logs and health, then use the operations supported by each deployment. New deployment creation still goes through **Projects → Add deployment**. See [agent access and runtime capabilities](docs/agent-native-access.md).
+Agents can inspect state, logs and health, then use the operations supported by each deployment. To deploy from the dashboard, use **Deployments → New deployment**. See [agent access and runtime capabilities](docs/agent-native-access.md).
 
 ## Operating GroundControl
 

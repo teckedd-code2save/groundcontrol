@@ -1,18 +1,21 @@
 "use client";
 import Link from "next/link";
 import { useCallback, useEffect, useState } from "react";
-import { ArrowLeft, Link2, Rocket } from "lucide-react";
 import { ModalSurface } from "./ModalSurface";
 import { Notice } from "./ui";
 
 export type ProjectDeployment = { id: number; name: string; slug: string; environmentName: string; method: string; hostName: string; hostId?: number | null; publicUrl?: string | null; status: string; projectName?: string };
 type Candidate = { id: string; name: string; kind: string; services?: { state: string }[] };
-export function AddProjectDeployment({ project, deployments, connection, onClose, onAdded }: {
+type LaunchProject = { id: number; repositoryUrl?: string | null };
+export function projectLaunchUrl(project: LaunchProject, hostId: number, environment = "Production") {
+  return `/templates?projectId=${project.id}&environment=${encodeURIComponent(environment)}&hostId=${hostId}${project.repositoryUrl ? "&source=github" : ""}`;
+}
+export function AddProjectDeployment({ project, deployments, connection, mode, onClose, onAdded }: {
+  mode: "connect" | "launch";
   project: { id: number; name: string; repositoryUrl?: string | null }; deployments: ProjectDeployment[];
   connection: { hostId?: number | null; hostName?: string; localDesktop?: boolean };
   onClose: () => void; onAdded: () => Promise<void>;
 }) {
-  const [mode, setMode] = useState<"choose" | "connect" | "launch">("choose");
   const [environment, setEnvironment] = useState(connection.localDesktop ? "Local" : "Production");
   const [launchName, setLaunchName] = useState(`${project.name} local`);
   const [image, setImage] = useState("");
@@ -49,19 +52,15 @@ export function AddProjectDeployment({ project, deployments, connection, onClose
       await onAdded(); onClose();
     } catch (error) { setError(error instanceof Error ? error.message : String(error)); } finally { setBusy(false); }
   }
-  const launchUrl = `/templates?projectId=${project.id}&environment=${encodeURIComponent(environment)}&hostId=${connection.hostId ?? ""}${project.repositoryUrl ? "&source=github" : ""}`;
-  return <ModalSurface open onClose={close} title={`Add deployment to ${project.name}`} description="A deployment is one running instance of this project, in an environment you choose." footer={<>
+  const launchUrl = connection.hostId ? projectLaunchUrl(project, connection.hostId, environment) : null;
+  return <ModalSurface open onClose={close} title={mode === "connect" ? "Link a running app" : `Deploy ${project.name}`} description={mode === "connect" ? `Add it to ${project.name} without restarting it.` : "Choose an environment. You’ll review before deploying."} footer={<>
     <button className="gc-button gc-button-quiet" disabled={busy} onClick={onClose}>Cancel</button>
     {mode === "connect" && <button className="gc-button gc-button-primary" disabled={!selected || !environment.trim() || busy || loading} onClick={() => void connect()}>{busy ? "Connecting…" : "Connect deployment"}</button>}
-    {mode === "launch" && !connection.localDesktop && environment.trim() && connection.hostId && <Link href={launchUrl} className="gc-button gc-button-primary">{project.repositoryUrl ? "Deploy from GitHub →" : "Choose a template →"}</Link>}
+    {mode === "launch" && !connection.localDesktop && environment.trim() && launchUrl && <Link href={launchUrl} className="gc-button gc-button-primary">{project.repositoryUrl ? "Deploy from GitHub →" : "Choose a template →"}</Link>}
     {mode === "launch" && connection.localDesktop && <button className="gc-button gc-button-primary" disabled={busy || !environment.trim() || !image.trim() || !launchName.trim() || !port} onClick={() => review ? void launchLocal() : setReview(true)}>{busy ? "Launching…" : review ? "Launch deployment" : "Review deployment"}</button>}
   </>}>
     {error && <div role="alert" className="mb-4"><Notice tone="danger">{error}</Notice></div>}
-    {mode === "choose" ? <div className="space-y-3">
-      <button className="flex w-full gap-4 border border-border p-5 text-left hover:border-accent" onClick={() => setMode("connect")}><Link2 size={21} className="shrink-0 text-accent" /><span><strong className="block text-sm">Connect an existing deployment</strong><span className="mt-1 block text-xs leading-relaxed text-muted">Add an app already running on a connected host, or move a tracked deployment into this project.</span></span></button>
-      <button className="flex w-full gap-4 border border-border p-5 text-left hover:border-accent" onClick={() => setMode("launch")}><Rocket size={21} className="shrink-0 text-accent" /><span><strong className="block text-sm">Launch a new deployment</strong><span className="mt-1 block text-xs leading-relaxed text-muted">Configure a new instance, then review before deploying.</span></span></button>
-    </div> : <div className="space-y-4">
-      <button className="gc-button gc-button-quiet" disabled={busy} onClick={() => { setMode("choose"); setError(""); }}><ArrowLeft size={14} />Back</button>
+    <div className="space-y-4">
       <label className="block"><span className="gc-label">Environment</span><input className="gc-field mt-2 w-full" list="project-environments" maxLength={60} disabled={busy} value={environment} onChange={(event) => { setEnvironment(event.target.value); setReview(false); }} /><datalist id="project-environments"><option>Local</option><option>Development</option><option>Staging</option><option>Production</option></datalist></label>
       {mode === "launch" && connection.localDesktop && <div className="space-y-4">
         <p className="text-xs leading-relaxed text-muted">Run a ready-to-use Docker image on this computer. For source builds, multiple services, or custom configuration, choose a Linux server and a template.</p>
@@ -79,6 +78,6 @@ export function AddProjectDeployment({ project, deployments, connection, onClose
           {!loading && !error && !deployments.length && !candidates.length && <p className="border border-dashed border-border p-4 text-sm text-muted">No available deployments. You can launch a new instance or switch connections.</p>}
         </fieldset>
       </>}
-    </div>}
+    </div>
   </ModalSurface>;
 }
