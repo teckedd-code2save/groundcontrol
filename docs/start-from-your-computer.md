@@ -86,6 +86,23 @@ curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/mai
 
 On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, it shows what to fix without printing a localhost setup link. A host-side check does not prove your provider firewall allows traffic from your computer; the launcher checks that from your computer. A sandbox with no routable IP or TCP forwarding cannot supply a direct-IP link. Rerunning the default installer can add port 8000 to an older, installer-managed localhost-only setup with no saved access preference. It restarts only GroundControl, preserves its image and database, and restores the old binding if verification fails. Explicit private settings and configured domains or tunnels are left alone. On InstaBox, the default installer uses the installed `instabox-port` helper to publish the dashboard privately and return one verified HTTPS setup or sign-in link. Keep that link private. Other sandbox providers are not published automatically. Temporary HTTPS is opt-in with `--access temporary`.
 
+### Proxy-only Linux sandboxes
+
+If your Linux sandbox gives you an HTTPS URL through port forwarding, use that URL instead of trying to reach its internal IP. **Use the same Linux installer.** There is no sandbox-specific build.
+
+1. In the provider's **Ports** panel, publish **TCP 3003**. This is the default GroundControl **host** port, not the container's port 3000 or a VPS's direct port 8000. On an existing installation with a custom port, check the host binding with `sudo docker port groundcontrol-web 3000/tcp` and forward the port shown beside `127.0.0.1`.
+2. Copy the provider's HTTPS **origin**: the scheme and hostname, without a path, token, or query. In Docker Cloud, you can also get it with `sbx --cloud port publish SANDBOX_NAME 3003` on your computer. See [Docker's cloud sandbox port guide](https://docs.docker.com/ai/sandboxes/cloud/usage/#expose-a-port).
+3. Inside the sandbox, replace the example origin and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install \
+  | sudo bash -s -- --dashboard-url 'https://YOUR-FORWARDED-HOST'
+```
+
+If GroundControl is already healthy but says **No browser address was verified**, use the same command above **without** `--upgrade`. It reuses the running image and verifies the forwarded address against the local instance. Open the one-time claim link it prints, or sign in if you have already claimed the instance. Keep claim links out of screenshots and logs.
+
+The provider controls who can reach that address and how long it lasts. A Docker Cloud forwarded URL is public; treat it accordingly and remove the exposure when finished. If the provider's URL cannot be verified, confirm it forwards to this sandbox and the actual GroundControl host port. Opening TCP 8000 does not give a proxy-only sandbox a public IP.
+
 ### Private-only access and recovery
 
 ```bash

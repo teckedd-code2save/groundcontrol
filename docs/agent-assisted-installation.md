@@ -20,6 +20,8 @@ An agent with root access to a VPS is inherently powerful, but GroundControl doe
 curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
 ```
 
+On a proxy-only Linux sandbox, use the provider's forwarded HTTPS origin with `--dashboard-url`. Follow [sandbox install and claim recovery](start-from-your-computer.md#proxy-only-linux-sandboxes). This is the same installer and image; ordinary VPS installs do not need the flag.
+
 Agent mode:
 
 ```bash

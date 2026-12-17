@@ -73,7 +73,7 @@ Usage:
 Options:
   --version TAG        Container tag/short SHA. Default: latest.
   --port PORT          Loopback host port. Default: 3003.
-  --dashboard-url URL Use an existing HTTPS port-forwarding URL instead of detecting an IP.
+  --dashboard-url URL Use the host's forwarded HTTPS origin on proxy-only hosts.
   --dir PATH           Install directory. Default: /opt/groundcontrol.
   --claim-ttl MINUTES  One-time human claim lifetime, 5-120. Default: 30.
   --private            Keep access private; do not create temporary HTTPS.
@@ -86,6 +86,8 @@ Options:
 
 A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
 On InstaBox, the built-in publisher can provide a private HTTPS link instead.
+On a proxy-only sandbox, forward the dashboard host port (default TCP 3003)
+from the provider's Ports panel and pass its HTTPS origin with --dashboard-url.
 Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
 Temporary public HTTPS and private SSH access are opt-in.
 USAGE
@@ -342,13 +344,22 @@ prepare_instabox_access() {
   ACCESS_MODE="instabox_private"
   ACCESS_STATUS="ready"
 }
+print_forwarded_access_help() {
+  log "Proxy-only sandbox? In your provider's Ports panel, forward TCP $HOST_PORT and copy the HTTPS origin."
+  log "Rerun the same installer with --dashboard-url 'https://YOUR-FORWARDED-HOST'."
+  log "If GroundControl is already running, omit --upgrade. No reset is needed."
+  log "Guide: https://github.com/teckedd-code2save/groundcontrol/blob/main/docs/start-from-your-computer.md#proxy-only-linux-sandboxes"
+}
+
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
   if [ "$HOST_PUBLISHER" = forwarded ]; then
     local probe
     if ! probe="$(curl -q --noproxy '*' --proto '=https' -fsS --max-time 12 "$DASHBOARD_URL/api/auth/claim" 2>/dev/null)" ||
       [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
-      fail "GroundControl is running, but the HTTPS address did not reach this instance. Forward TCP $HOST_PORT through your sandbox provider, then rerun. No reset is needed."
+      log "GroundControl is running, but that HTTPS address did not reach this instance."
+      print_forwarded_access_help
+      fail "Verify the provider forwards to TCP $HOST_PORT, then retry."
     fi
     PUBLIC_URL="$DASHBOARD_URL"
     OWNER_BASE="$PUBLIC_URL"
@@ -393,9 +404,12 @@ prepare_owner_access() {
         fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
       fi
       if [ "$DIRECT_PROBLEM" = "ip_missing" ]; then
-        fail "Cannot detect this server’s IPv4: the ip command is missing. Install iproute2, then rerun the same install command. No reset is needed."
+        log "Cannot detect this server’s IPv4: the ip command is missing. On a VPS, install iproute2 and rerun."
+      else
+        log "On a VPS with a reachable IP, allow TCP $DIRECT_PORT only from trusted clients and rerun."
       fi
-      fail "No reachable dashboard address is configured. Allow TCP 8000 from your IP in the server firewall, make sure this host has a reachable IP or TCP forwarding, then rerun the same install command. No reset is needed."
+      print_forwarded_access_help
+      fail "No reachable dashboard address is configured."
     fi
     OWNER_BASE="http://127.0.0.1:$HOST_PORT"
     return
@@ -437,7 +451,13 @@ owner_access_guidance() {
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
   elif [ "$ACCESS_MODE" = "unchanged" ]; then
-    log "No browser address was verified. Use your existing dashboard address; this upgrade did not change access."
+    if [ "$STAGE" = claim_required ]; then
+      log "No browser address was verified for this unclaimed instance."
+      print_forwarded_access_help
+      log "On a regular VPS, rerun without --upgrade to set up the server IP link."
+    else
+      log "No browser address was verified. If you already have a working dashboard address, keep using it."
+    fi
   else
     log "Private access: http://127.0.0.1:$HOST_PORT${CLAIM_PATH:-/login}"
     log "From another computer use: ssh -N -L $HOST_PORT:127.0.0.1:$HOST_PORT <user>@<server>"
@@ -642,8 +662,13 @@ if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto"
   # would prevent the same command from picking up the freed port.
   [ "$DIRECT_PROBLEM" != port_busy ] || fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
   if [ -z "$DIRECT_IP" ] && { [ "$JSON_MODE" -eq 0 ] || [ -n "${GC_INSTALLER_SSH_ADDRESS:-}" ]; }; then
-    [ "$DIRECT_PROBLEM" != ip_missing ] || fail "Cannot detect this server’s IPv4: the ip command is missing. Install iproute2, then rerun the same install command."
-    fail "No reachable server IPv4 was detected. If your host only provides an HTTPS proxy URL, opening TCP 8000 will not give it a direct IP. For direct access, use a reachable IPv4 with TCP 8000 allowed from your IP, then retry."
+    if [ "$DIRECT_PROBLEM" = ip_missing ]; then
+      log "Cannot detect this server’s IPv4: the ip command is missing. On a VPS, install iproute2 and rerun."
+    else
+      log "Direct access needs a reachable server IPv4 and TCP $DIRECT_PORT allowed from trusted clients."
+    fi
+    print_forwarded_access_help
+    fail "No reachable server IPv4 was detected."
   fi
 fi
 if [ -n "$DIRECT_IP" ]; then

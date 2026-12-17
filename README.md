@@ -24,6 +24,10 @@ On a fresh VPS, open `http://<server-ip>:8000`. The address stays the same while
 
 **Firewall:** Restrict TCP 8000 to your trusted IPs or private network before use. HTTP does not encrypt sign-in or session traffic. Use HTTPS for public access and integrations. GroundControl does not change the firewall or expose port 3003.
 
+### On a proxy-only Linux sandbox
+
+Forward TCP **3003** in your provider's Ports panel, then give its HTTPS URL to the same installer with `--dashboard-url`. See [sandbox install and claim recovery](docs/start-from-your-computer.md#proxy-only-linux-sandboxes).
+
 ### From your computer
 
 On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-computer.md) to install over SSH or try GroundControl locally with Docker.
