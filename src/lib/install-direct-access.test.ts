@@ -48,7 +48,7 @@ case "$*" in
     fi ;;
 
   "port groundcontrol-web 3000/tcp")
-    echo '127.0.0.1:3003'
+    echo "127.0.0.1:\${FAKE_LOOPBACK_PORT:-3003}"
     if [ "$FAKE_LOOPBACK" != 1 ] || [ -f "$FAKE_BOUND" ]; then echo "$FAKE_IP:8000"; fi
     ;;
   *"create-install-claim.cjs"*)
@@ -185,3 +185,55 @@ it("restores the original files and runtime if the dashboard identity fails veri
   expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8")).toBe(original.compose);
   expect(existsSync(join(root, "bound"))).toBe(false);
 });
+
+function mockInstaBox() {
+  writeFileSync(join(root, "instabox-port"), `#!/bin/bash
+printf '%s\\n' "$*" >> "$FAKE_OPS"
+printf 'https://%s-testbox.ports.example/?_token=ibp_fixture\\n' "$2"
+`, {mode: 0o755});
+  writeFileSync(join(root, "curl"), `#!/bin/bash
+case "$*" in
+  *"--config - "*)
+    request="$(cat)"
+    [[ "$request" == *"ibp_fixture"* && "$request" != *"example-only"* ]] || exit 1
+    while [ "$#" -gt 0 ]; do
+      case "$1" in
+        -D) shift; printf 'HTTP/1.1 302 Found\\r\\nLocation: %s\\r\\n' "\${FAKE_REDIRECT:-/claim}" > "$1" ;;
+        -c) shift; printf '__Host-instabox_port_auth\\n' > "$1" ;;
+      esac
+      shift
+    done ;;
+  *"%{http_code}"*) printf '%s' "\${FAKE_ANON_STATUS:-401}" ;;
+  *"-b "*"/api/auth/claim") printf '{"instanceId":"%s"}' "$FAKE_INSTANCE" ;;
+  *) exit 1 ;;
+esac
+`, {mode: 0o755});
+}
+
+it("hands over one private InstaBox browser URL using the actual dashboard port and reuses it", () => {
+  mockInstaBox();
+  const first = install(["--port", "3771"], "", true, {}, false);
+  expect(first.status, first.stdout).toBe(0);
+  expect(first.stdout).toContain("https://3771-testbox.ports.example/claim?_token=ibp_fixture#token=example-only");
+  expect(first.stdout).not.toContain("127.0.0.1");
+  expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8")).not.toContain("8000");
+  const second = install(["--port", "3771"], "", true, { FAKE_LOOPBACK_PORT: "3771" });
+  expect(second.status, second.stderr).toBe(0);
+  expect(JSON.parse(second.stdout)).toMatchObject({
+    accessMode: "instabox_private",
+    browserLink: "https://3771-testbox.ports.example/claim?_token=ibp_fixture#token=example-only",
+    changed: false,
+  });
+  expect(readFileSync(join(root, "ops"), "utf8").match(/publish 3771 --private/g)).toHaveLength(1);
+});
+
+it.each([{ FAKE_ANON_STATUS: "200" }, { FAKE_REDIRECT: "/" }, { FAKE_INSTANCE: "wrong" }])(
+  "does not print either credential when provider protection, redirect or identity checks fail",
+  overrides => {
+    mockInstaBox();
+    const result = install([], "", true, overrides as Record<string, string>, false);
+    expect(result.status).toBe(1);
+    expect(result.stdout).toContain("could not be verified");
+    expect(result.stdout + result.stderr).not.toMatch(/ibp_fixture|example-only|127[.]0[.]0[.]1/);
+  },
+);

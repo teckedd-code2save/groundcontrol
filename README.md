@@ -20,7 +20,7 @@ If you are already signed in as root, use `bash` instead of `sudo bash`.
 2. Open the printed setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
 3. Finish the server scan and choose **Deploy your first app**. No AI account is needed.
 
-On a fresh VPS, open `http://<server-ip>:8000`. The address stays the same while the server keeps its IP. No domain or tunnel is needed. If the link is blocked, allow TCP 8000 from your IP and rerun the same installer command. [Add HTTPS and a domain later](docs/start-from-your-computer.md#moving-to-a-permanent-address).
+On a fresh VPS, open `http://<server-ip>:8000`. The address stays the same while the server keeps its IP. No domain or tunnel is needed. On InstaBox, the installer uses the host’s private HTTPS port publisher when available. If the link is blocked, allow TCP 8000 from your IP and rerun the same installer command. [Add HTTPS and a domain later](docs/start-from-your-computer.md#moving-to-a-permanent-address).
 
 **Firewall:** Restrict TCP 8000 to your trusted IPs or private network before use. HTTP does not encrypt sign-in or session traffic. Use HTTPS for public access and integrations. GroundControl does not change the firewall or expose port 3003.
 

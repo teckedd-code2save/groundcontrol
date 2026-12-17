@@ -246,3 +246,11 @@ test('explicit SSH key path is passed as one argument without changing SSH setti
     assert.match(failed.stderr,/enter its path.*-i \/path\/to\/key/);
   } finally {rmSync(dir,{recursive:true,force:true});}
 });
+
+test('default remote setup prints the single private InstaBox handoff without SSH forwarding',()=>{
+  const browserLink='https://3003-testbox.ports.example/claim?_token=ibp_fixture#token=gc_claim_test_token';
+  const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'claim_required',hostPort:3003,accessMode:'instabox_private',browserLink,claimToken:'gc_claim_test_token'})});
+  assert.equal(r.status,0,r.stderr);
+  assert.ok(r.stdout.includes(browserLink));
+  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
+});

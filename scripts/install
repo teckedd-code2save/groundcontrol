@@ -24,6 +24,8 @@ DIRECT_URL=""
 DIRECT_BIND_LINE=""
 DIRECT_PROBLEM="no_address"
 PUBLIC_URL=""
+BROWSER_LINK=""
+HOST_PUBLISHER=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -81,6 +83,7 @@ Options:
   -h, --help           Show this help.
 
 A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
+On InstaBox, the built-in publisher can provide a private HTTPS link instead.
 Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
 Temporary public HTTPS and private SSH access are opt-in.
 USAGE
@@ -246,6 +249,85 @@ finish_setup_guidance() {
   log "Choose Deploy your first app. GroundControl checks what the app needs before launch."
 }
 
+read_dashboard_access_preference() {
+  local app_settings
+  app_settings="$(docker exec -w /app groundcontrol-web node -e '
+    const {PrismaClient} = require("@prisma/client");
+    const db = new PrismaClient();
+    db.appConfig.count({where:{key:{in:["groundcontrol_public_url","groundcontrol_publish_mode"]},value:{not:""}}})
+      .then(n=>process.stdout.write(n ? "configured" : "unset"))
+      .catch(()=>{ process.exitCode=1; }).finally(()=>db.$disconnect());
+  ')" || return 1
+  if grep -Eq '^GC_INSTALLER_ACCESS=(private|temporary)$' "$INSTALL_DIR/.env"; then
+    printf 'configured'
+  else
+    printf '%s' "$app_settings"
+  fi
+}
+
+prepare_instabox_access() {
+  local link output origin provider_token headers location cookie_jar verify_dir probe status base_path
+  local saved="$INSTALL_DIR/.instabox-dashboard-link"
+  if [ "$EXISTING" -eq 1 ] && [ ! -f "$saved" ]; then
+    [ "$(read_dashboard_access_preference)" = unset ] ||
+      fail "GroundControl has an existing access preference; it was preserved. No new InstaBox link was created."
+  fi
+  command -v flock >/dev/null || fail "GroundControl is running. Install util-linux to safely publish its InstaBox link, then rerun."
+  exec 8>"$INSTALL_DIR/.instabox-dashboard.lock"
+  flock -n 8 || fail "GroundControl is running and another setup is preparing its InstaBox link. Retry shortly."
+  if [ -f "$saved" ]; then
+    IFS= read -r link < "$saved" || fail "The saved InstaBox access link could not be read."
+  else
+    log "[install] publishing the existing dashboard port privately through InstaBox"
+    output="$(NO_COLOR=1 instabox-port publish "$HOST_PORT" --private 2>/dev/null)" ||
+      fail "GroundControl is running, but InstaBox could not publish its dashboard port privately. Check the machine’s Ports panel and rerun."
+    link="$(printf '%s\n' "$output" | awk 'NF == 1 && $1 ~ /^https:/ {print $1}')"
+    unset output
+  fi
+  # Accept exactly the provider's port link, not URLs from other output,
+  # shell syntax, arbitrary URL queries, credentials, or fragments.
+  if [[ "$link" =~ ^(https://${HOST_PORT}-[A-Za-z0-9-]+[.][A-Za-z0-9.-]+)(/)?[?]_token=(ibp_[A-Za-z0-9_-]+)$ ]]; then
+    origin="${BASH_REMATCH[1]}"
+    provider_token="${BASH_REMATCH[3]}"
+  else
+    fail "GroundControl is running, but InstaBox did not return the expected private dashboard link. No URL was handed off."
+  fi
+  if [ ! -f "$saved" ]; then
+    (umask 077; printf '%s\n' "$link" > "$saved")
+    ACCESS_CHANGED=true
+  fi
+
+  base_path="/login"
+  [ "$STAGE" != claim_required ] || base_path="/claim"
+  verify_dir="$(mktemp -d)"
+  headers="$verify_dir/headers"
+  cookie_jar="$verify_dir/cookies"
+  local verified=0
+  # Check the browser-facing flow: token sets a cookie, then redirects to the
+  # same claim/login path (a browser keeps the original claim fragment).
+  # Do not send the GroundControl claim token or log the InstaBox token.
+  if status="$(curl -q --noproxy '*' -sS --max-time 8 -o /dev/null -w '%{http_code}' "$origin/api/auth/claim" 2>/dev/null)" &&
+    [ "$status" = 401 ] &&
+    printf 'url = "%s%s?_token=%s"\n' "$origin" "$base_path" "$provider_token" |
+      curl -q --config - --noproxy '*' --proto '=https' -sS --max-time 12 -o /dev/null -D "$headers" -c "$cookie_jar" 2>/dev/null; then
+    location="$(awk 'tolower($1) == "location:" {gsub(/\r/, "", $2); print $2}' "$headers" | tail -n 1)"
+    if { [ "$location" = "$base_path" ] || [ "$location" = "$origin$base_path" ]; } &&
+      grep -q '__Host-instabox_port_auth' "$cookie_jar" &&
+      probe="$(curl -q --noproxy '*' --proto '=https' -fsS --max-time 8 -b "$cookie_jar" "$origin/api/auth/claim" 2>/dev/null)" &&
+      [ -n "$INSTANCE_ID" ] && [ "$(json_string_field "$probe" instanceId)" = "$INSTANCE_ID" ]; then
+      verified=1
+    fi
+  fi
+  rm -rf -- "$verify_dir"
+  [ "$verified" -eq 1 ] ||
+    fail "GroundControl is running, but the private InstaBox browser link could not be verified. Check the machine’s Ports panel and rerun. No reset is needed."
+
+  PUBLIC_URL="$origin"
+  BROWSER_LINK="$origin$base_path?_token=$provider_token"
+  if [ "$STAGE" = claim_required ]; then BROWSER_LINK="$BROWSER_LINK#token=$CLAIM_TOKEN"; fi
+  ACCESS_MODE="instabox_private"
+  ACCESS_STATUS="ready"
+}
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
   if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
@@ -263,6 +345,11 @@ prepare_owner_access() {
       fi
       return
     fi
+  fi
+  if [ "$HOST_PUBLISHER" = instabox ]; then
+    prepare_instabox_access
+    OWNER_BASE="$PUBLIC_URL"
+    return
   fi
   if [ "$UPGRADE" -eq 1 ]; then
     # An upgrade does not inspect or change access. Do not imply an active public route became private.
@@ -304,7 +391,11 @@ prepare_owner_access() {
 }
 
 owner_access_guidance() {
-  if [ -n "$DIRECT_URL" ]; then
+  if [ -n "$BROWSER_LINK" ]; then
+    log "Open GroundControl: $BROWSER_LINK"
+    log "Keep this private InstaBox link out of recordings and shared screenshots."
+    log "You can close this terminal. GroundControl keeps running on the server."
+  elif [ -n "$DIRECT_URL" ]; then
     log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
     log "If the link doesn't open, allow TCP $DIRECT_PORT from your IP in the server firewall and retry the link or rerun this command."
     log "HTTP is not encrypted. Use HTTPS for public sign-in. No firewall rules were changed."
@@ -499,8 +590,14 @@ if [ -f "$INSTALL_DIR/.env" ]; then
     fi
   fi
 fi
+# Prefer the host's managed HTTPS route when the trusted host helper is
+# available. An internal SSH peer alone does not make a browser route.
+if [ "$ACCESS" = auto ] && [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] &&
+   [ "$UNINSTALL" -eq 0 ] && [ -z "$DIRECT_IP" ] && command -v instabox-port >/dev/null 2>&1; then
+  HOST_PUBLISHER="instabox"
+fi
 # Fresh installs add the listener here; supported existing installs reconcile it separately.
-if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
+if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] && [ -z "$HOST_PUBLISHER" ] &&
    [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
   detect_box_http
   # A busy port is fixable. Do not persist a loopback-only install that
@@ -583,7 +680,7 @@ if [ "$UPGRADE" -eq 1 ]; then assert_canonical_compose_inputs; fi
 repair_existing_dashboard_bind() (
   set -euo pipefail
   local project config_files hash current_ports app_settings baseline expected tmp current_image
-  [ "$ACCESS" = auto ] && [ -z "$DIRECT_IP" ] || exit 2
+  [ "$ACCESS" = auto ] && [ -z "$DIRECT_IP" ] && [ -z "$HOST_PUBLISHER" ] || exit 2
   [ "$JSON_MODE" -eq 0 ] || [ -n "${GC_INSTALLER_SSH_ADDRESS:-}" ] || exit 2
   [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/docker-compose.yml" ] || exit 2
   [ ! -L "$INSTALL_DIR/.env" ] && [ ! -L "$INSTALL_DIR/docker-compose.yml" ] || exit 2
@@ -593,21 +690,9 @@ repair_existing_dashboard_bind() (
   flock -n 9 || fail "Another dashboard binding repair is running. Retry after it finishes."
   current_ports="$(docker port groundcontrol-web 3000/tcp)" || exit 2
   [ "$current_ports" = "127.0.0.1:$HOST_PORT" ] || exit 2
-  app_settings="$(docker exec -w /app groundcontrol-web node -e '
-    const {PrismaClient} = require("@prisma/client");
-    const db = new PrismaClient();
-    db.appConfig.count({where:{key:{in:["groundcontrol_public_url","groundcontrol_publish_mode"]},value:{not:""}}})
-      .then(n=>process.stdout.write(n ? "configured" : "unset"))
-      .catch(()=>{ process.exitCode=1; }).finally(()=>db.$disconnect());
-  ')" || exit 2
-  [ "$app_settings" = unset ] || {
-    if [ "$app_settings" = configured ]; then
-      log "Existing access settings were preserved. No dashboard listener was added."
-    fi
-    exit 2
-  }
-  if grep -Eq '^GC_INSTALLER_ACCESS=(private|temporary)$' .env; then
-    log "This install has an explicit access preference. No dashboard listener was added."
+  app_settings="$(read_dashboard_access_preference)" || exit 2
+  if [ "$app_settings" != unset ]; then
+    log "Existing access settings were preserved. No dashboard listener was added."
     exit 2
   fi
   detect_box_http
@@ -703,7 +788,7 @@ if [ "$EXISTING_HEALTHY" -eq 1 ] && [ "$UPGRADE" -eq 0 ]; then
 
   if [ "$STAGE" = "already_claimed" ]; then
     if [ "$JSON_MODE" -eq 1 ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":%s}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":%s}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$ACCESS_CHANGED"
     else
       log "GroundControl is already claimed and healthy."
@@ -716,8 +801,8 @@ if [ "$EXISTING_HEALTHY" -eq 1 ] && [ "$UPGRADE" -eq 0 ]; then
   if [ "$STAGE" = "claim_required" ] && [ -n "$CLAIM_TOKEN" ]; then
     CLAIM_PATH="/claim#token=$CLAIM_TOKEN"
     if [ "$JSON_MODE" -eq 1 ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":%s}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
-        "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "$OWNER_BASE")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$ACCESS_CHANGED"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":%s}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+        "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "${BROWSER_LINK:-$OWNER_BASE$CLAIM_PATH}")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$ACCESS_CHANGED"
     else
       log "GroundControl is healthy but unclaimed."
       owner_access_guidance
@@ -915,9 +1000,9 @@ prepare_owner_access
 if [ "$STAGE" = "already_claimed" ]; then
   if [ "$JSON_MODE" -eq 1 ]; then
     if [ -n "$BACKUP_DIR" ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"upgrade_complete","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","previousImage":"%s","image":"%s","backup":"%s","checks":{"container":"ready","health":"ready","storageBackup":"ready"},"changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$CURRENT_EFFECTIVE")" "$(json_escape "$RESOLVED_IMAGE")" "$(json_escape "$BACKUP_DIR")"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"upgrade_complete","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","previousImage":"%s","image":"%s","backup":"%s","checks":{"container":"ready","health":"ready","storageBackup":"ready"},"changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$CURRENT_EFFECTIVE")" "$(json_escape "$RESOLVED_IMAGE")" "$(json_escape "$BACKUP_DIR")"
     else
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
     fi
   else
     log ""
@@ -944,8 +1029,8 @@ CLAIM_PATH="/claim#token=$CLAIM_TOKEN"
 LOCAL_CLAIM_URL="http://127.0.0.1:$HOST_PORT$CLAIM_PATH"
 
 if [ "$JSON_MODE" -eq 1 ]; then
-  printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
-    "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "$OWNER_BASE")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
+  printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+    "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "${BROWSER_LINK:-$OWNER_BASE$CLAIM_PATH}")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
 else
   log ""
   log "GroundControl is installed and waiting for its owner."

@@ -214,7 +214,7 @@ if [ "$MODE" = remote ]; then
   printf 'Connecting to %s using your SSH settings…\n' "$TARGET"
   ssh "${SSH_ARGS[@]}" -M -N -f "$TARGET" || fail "SSH connection failed. Check the address and account. If this server uses a specific key, rerun setup and enter its path, or use --remote user@server -i /path/to/key. Saved SSH aliases and agent keys remain supported."
   if [ "$PRIVATE" -eq 0 ]; then
-    printf 'Setup will use the server IP on port 8000 if reachable, or open a private SSH link. You can add HTTPS later.\n'
+    printf 'Setup will check the dashboard address for this server. You can add a custom domain later.\n'
   fi
   ui_step 2 'Prepare GroundControl and access'
   printf 'Installing GroundControl on %s…\n' "$TARGET"
@@ -264,6 +264,17 @@ REMOTE
       exit 0
     fi
     fail "GroundControl is running, but this computer couldn't reach its dashboard. Check that the dashboard port (TCP 8000 by default) is allowed from your IP in the server firewall and rerun the same command. No reset is needed."
+  fi
+  if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = instabox_private ]; then
+    BROWSER_LINK=$(field browserLink)
+    if [[ ! "$BROWSER_LINK" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*/(claim|login)[?]_token=ibp_[A-Za-z0-9_-]+([#]token=gc_claim_[A-Za-z0-9_-]+)?$ ]]; then
+      fail "GroundControl is running, but the installer did not return a valid private InstaBox link."
+    fi
+    ui_step 3 'Open GroundControl'
+    ui_link "$BROWSER_LINK"
+    printf 'Keep this private InstaBox link out of recordings and shared screenshots. You can close this terminal.\n'
+    ui_next_steps
+    exit 0
   fi
   if [ "$PRIVATE" -eq 0 ]; then
     PUBLIC_URL=$(field publicUrl)
