@@ -90,16 +90,15 @@ function GithubProjectPicker({ onClose, onBack, onAdded, openSetup = false }: Pi
     } catch (error) { setError(error instanceof Error ? error.message : "Could not add project."); }
     finally { setBusy(null); }
   }
-  return <ModalSurface open onClose={close} size="lg" title={selected ? "Review project" : "Import from GitHub"} description={selected ? "Your repository is selected. Give this project a name and purpose." : "Choose the repository that belongs to your project."} footer={<>
+  return <ModalSurface open onClose={close} size="lg" title={selected ? "Review project" : "Import from GitHub"} description={selected ? "Your repository is selected. Give this project a name and purpose." : showSetup ? undefined : "Choose the repository that belongs to your project."} footer={showSetup ? undefined : <>
     <button type="button" disabled={busy === "add"} onClick={onClose} className="gc-button gc-button-quiet">Cancel</button>
     {selected && <button type="button" disabled={!!busy || !name.trim()} onClick={() => void add()} className="gc-button gc-button-primary"><Check size={15} />{busy === "add" ? "Adding…" : "Add project"}</button>}
   </>}>
     <div className="space-y-4">
-      <button type="button" disabled={!!busy} className="gc-button gc-button-quiet" onClick={() => { setError(""); if (selected) setSelected(null); else onBack(); }}><ArrowLeft size={14} />{selected ? "Choose a different repository" : "Change source"}</button>
+      <button type="button" disabled={!!busy} className="gc-button gc-button-quiet" onClick={() => { setError(""); if (showSetup) setShowSetup(false); else if (selected) setSelected(null); else onBack(); }}><ArrowLeft size={14} />{showSetup ? "Back to repositories" : selected ? "Choose a different repository" : "Change source"}</button>
       {error && <div role="alert"><Notice tone="danger">{error}</Notice></div>}
       {showSetup ? <>
         <GithubAppPanel projectImport onRepositoryAccessReady={() => { setShowSetup(false); void load(); }} />
-        <button type="button" className="gc-button gc-button-secondary" onClick={() => { setShowSetup(false); void load(); }}>Back to repositories</button>
       </> : selected ? <>
         <div className="border border-border bg-card p-4"><p className="flex items-center gap-2 text-sm font-medium"><GitBranch size={17} />{selected.fullName}</p><p className="mt-2 flex items-center gap-2 text-xs text-muted"><GitBranch size={13} />{selected.defaultBranch} · {selected.private ? "Private repository" : "Public repository"}</p></div>
         <label className="block"><span className="gc-label">Project name</span><input data-autofocus className="gc-field mt-2 w-full" maxLength={120} value={name} disabled={!!busy} onChange={(e) => setName(e.target.value)} /></label>
