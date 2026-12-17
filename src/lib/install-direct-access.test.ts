@@ -19,6 +19,7 @@ esac
   writeFileSync(join(root, "ss"), '#!/bin/bash\nif [ "$FAKE_BUSY" = 1 ]; then echo LISTEN; fi\n', { mode: 0o755 });
   writeFileSync(join(root, "curl"), `#!/bin/bash
 case "$*" in
+  *"127.0.0.1:3003/api/auth/claim") printf '{"instanceId":"gc-fixture"}' ;;
   *":8000/api/auth/claim") printf '{"instanceId":"%s"}' "$FAKE_INSTANCE" ;;
   *) exit 1 ;;
 esac
@@ -30,10 +31,25 @@ case "$*" in
   "inspect --format "*".State.Health"*) echo healthy ;;
   "inspect --format "*".Image"*) echo sha256:fake ;;
   "image inspect "*".Id"*) echo sha256:fake ;;
+  "inspect groundcontrol-web --format "*".Mounts"*) echo 'volume|groundcontrol-db|/volume' ;;
+  "inspect --format "*"project.config_files"*) echo "$FAKE_CONFIG/docker-compose.yml" ;;
+  "inspect --format "*"config-hash"*) echo fixturehash ;;
+  "inspect --format "*"com.docker.compose.project"*) echo groundcontrol ;;
+  "exec -w /app "*) echo "\${FAKE_SETTINGS:-unset}" ;;
+  *"config --images web") echo fixture:current ;;
+  *"config --hash web") echo 'web fixturehash' ;;
   "compose up "*) touch "$FAKE_RUNNING" ;;
+  "compose -p "*" up -d "*)
+    if grep -Fq ":8000:3000" "$FAKE_CONFIG/docker-compose.yml"; then
+      [ "$FAKE_RECREATE_FAILED" != 1 ] || exit 1
+      touch "$FAKE_BOUND"
+    else
+      rm -f "$FAKE_BOUND"
+    fi ;;
+
   "port groundcontrol-web 3000/tcp")
     echo '127.0.0.1:3003'
-    if [ "$FAKE_LOOPBACK" != 1 ]; then echo "$FAKE_IP:8000"; fi
+    if [ "$FAKE_LOOPBACK" != 1 ] || [ -f "$FAKE_BOUND" ]; then echo "$FAKE_IP:8000"; fi
     ;;
   *"create-install-claim.cjs"*)
     echo '{"stage":"claim_required","instanceId":"gc-fixture","claimToken":"example-only","expiresAt":"2099-01-01"}'
@@ -48,7 +64,7 @@ function install(args: string[] = [], ssh = "192.168.12.21 23456 192.168.12.20 2
   return spawnSync("bash", [installer, "--dir", join(root, "config"), ...(json ? ["--json"] : []), ...args], {
     encoding: "utf8", timeout: 5000,
     env: { ...process.env, PATH: root + ":" + process.env.PATH, FAKE_OPS: join(root, "ops"),
-      SSH_CONNECTION: ssh, FAKE_RUNNING: join(root, "running"), FAKE_LOOPBACK: loopback ? "1" : "0", FAKE_IP: "192.168.12.20", FAKE_INSTANCE: "gc-fixture", ...overrides },
+      SSH_CONNECTION: ssh, FAKE_CONFIG: join(root, "config"), FAKE_BOUND: join(root, "bound"), FAKE_RUNNING: join(root, "running"), FAKE_LOOPBACK: loopback ? "1" : "0", FAKE_IP: "192.168.12.20", FAKE_INSTANCE: "gc-fixture", ...overrides },
   });
 }
 
@@ -116,7 +132,7 @@ it("can retry the same install after a port conflict", () => {
 it("does not print a localhost claim when the sandbox gives no routable address", () => {
   const result = install([], "", true, {}, false);
   expect(result.status).toBe(1);
-  expect(result.stdout).toContain("Allow TCP 8000 from your IP");
+  expect(result.stdout).toContain("TCP 8000 allowed from your IP");
   expect(result.stdout).not.toMatch(/127\.0\.0\.1|example-only/);
 });
 
@@ -125,4 +141,47 @@ it("does not hand off a claim when the host port is not serving this instance", 
   expect(result.status).toBe(1);
   expect(result.stdout).toContain("did not answer on TCP 8000");
   expect(result.stdout).not.toContain("example-only");
+});
+
+function existingLoopback() {
+  const original = install([], "", true);
+  expect(original.status, original.stderr).toBe(0);
+  return {
+    env: readFileSync(join(root, "config/.env"), "utf8"),
+    compose: readFileSync(join(root, "config/docker-compose.yml"), "utf8"),
+  };
+}
+
+it("repairs an old canonical localhost-only install and reuses the binding on subsequent runs", () => {
+  const original = existingLoopback();
+  const result = install([], "", true, { FAKE_IP: "8.8.4.4" }, false);
+  expect(result.status, result.stdout).toBe(0);
+  expect(result.stdout).toContain("http://8.8.4.4:8000/claim");
+  expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8").replace('      - "8.8.4.4:8000:3000"\n', '')).toBe(original.compose);
+  expect(readFileSync(join(root, "config/.env"), "utf8")).toContain(original.env.split("\n")[0]);
+  const retry = install([], "", true, { FAKE_IP: "8.8.4.4" }, false);
+  expect(retry.status, retry.stdout).toBe(0);
+  expect(readFileSync(join(root, "ops"), "utf8").match(/ up -d --no-deps --no-build --pull never web/g)).toHaveLength(1);
+});
+
+it.each([{ fakeSettings: "configured", busy: "0" }, { fakeSettings: "unset", busy: "1" }])(
+  "preserves the existing runtime when access is configured or 8000 is busy", ({ fakeSettings, busy }) => {
+    const original = existingLoopback();
+    const result = install([], "", true, { FAKE_IP: "8.8.4.4", FAKE_SETTINGS: fakeSettings, FAKE_BUSY: busy }, false);
+    expect(result.status, result.stdout).toBe(1);
+    expect(readFileSync(join(root, "config/.env"), "utf8")).toBe(original.env);
+    expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8")).toBe(original.compose);
+    expect(readFileSync(join(root, "ops"), "utf8")).not.toContain("up -d --no-deps");
+  },
+);
+
+it("restores the original files and runtime if the dashboard identity fails verification", () => {
+  const original = existingLoopback();
+  const result = install([], "", true, { FAKE_IP: "8.8.4.4", FAKE_INSTANCE: "wrong" }, false);
+  expect(result.status, result.stdout).toBe(1);
+  expect(result.stdout).toContain("original dashboard binding was restored");
+  expect(result.stdout).not.toContain("example-only");
+  expect(readFileSync(join(root, "config/.env"), "utf8")).toBe(original.env);
+  expect(readFileSync(join(root, "config/docker-compose.yml"), "utf8")).toBe(original.compose);
+  expect(existsSync(join(root, "bound"))).toBe(false);
 });
