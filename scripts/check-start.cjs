@@ -179,11 +179,19 @@ test('installer next steps preserve machine-readable stdout in JSON mode',()=>{
   const source=readFileSync(join(__dirname,'install'),'utf8');
   const log=source.match(/^log\(\) \{[\s\S]*?^\}/m)[0];
   const guidance=source.match(/^finish_setup_guidance\(\) \{[\s\S]*?^\}/m)[0];
-  const r=spawnSync('bash',['-c',`JSON_MODE=1\n${log}\n${guidance}\nfinish_setup_guidance\nprintf '{"stage":"claim_required"}\\n'`],{encoding:'utf8'});
-  assert.equal(r.status,0,r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout),{stage:'claim_required'});
-  assert.match(r.stderr,/finish the server scan/);
-  assert.match(r.stderr,/Deploy your first app/);
+  for (const [mode,status,expectsDeploymentGuide] of [
+    ['direct','ready',true],
+    ['private','private',true],
+    ['forwarded','unverified',false],
+    ['','',false],
+  ]) {
+    const r=spawnSync('bash',['-c',`JSON_MODE=1\nACCESS_MODE=${mode}\nACCESS_STATUS=${status}\n${log}\n${guidance}\nfinish_setup_guidance\nprintf '{"stage":"claim_required"}\\n'`],{encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout),{stage:'claim_required'});
+    if(expectsDeploymentGuide) assert.match(r.stderr,/Deploy your first app/);
+    else assert.doesNotMatch(r.stderr,/Deploy your first app/);
+    assert.doesNotMatch(r.stderr,/finish the server scan/);
+  }
   assert.match(source,/Install the Docker Compose plugin.*verify docker compose version/);
   assert.equal((source.match(/^ +finish_setup_guidance$|^finish_setup_guidance$/gm)||[]).length,4);
 });
