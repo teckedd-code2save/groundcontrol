@@ -13,6 +13,7 @@ let container: HTMLDivElement;
 const verify = vi.fn();
 const probe = vi.fn();
 let temporaryAccess = false;
+let activeServerIsLocal = true;
 const scan = {
   layout: { dockerAvailable: true, dockerReady: true, dockerStatus: "ready", osName: "Alpine Linux", osFamily: "alpine" },
   containers: [{ name: "my-web-app", image: "example/web:1", status: "Up 2 minutes" }, { name: "my-database", image: "postgres:17" }],
@@ -22,6 +23,7 @@ const json = (body: unknown, ok = true) => ({ ok, json: async () => body });
 
 beforeEach(() => {
   temporaryAccess = false;
+  activeServerIsLocal = true;
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   window.history.replaceState({}, "", "/onboarding");
   container = document.createElement("div"); document.body.append(container);
@@ -29,7 +31,7 @@ beforeEach(() => {
   verify.mockResolvedValue(json({ verification: { ok: true, checks: {} } }));
   probe.mockResolvedValue(json(scan));
   vi.stubGlobal("fetch", vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === "/api/vps") return json([{ id: 1, name: "Local Docker workspace", isLocal: true, isActive: true }]);
+    if (url === "/api/vps") return json([{ id: 1, name: "Local Docker workspace", isLocal: activeServerIsLocal, isActive: true }]);
     if (url === "/api/instance/publish" && options?.method === "POST") return verify(JSON.parse(String(options.body)));
     if (url === "/api/instance/publish") return json(temporaryAccess ? { localDesktop: false, mode: "quick_tunnel", publicUrl: window.location.origin } : { localDesktop: false, mode: "private" });
     if (url === "/api/onboarding/probe") return probe();
@@ -81,13 +83,36 @@ it("shows a recoverable scan error rather than claiming the workspace is ready",
   expect(container.textContent).toContain("No running containers found yet");
 });
 
-it("retains server access choices for a server installation", async () => {
+it("offers deployment directly on an installer-enrolled host without scanning", async () => {
   await render(false);
-  expect(container.textContent).toContain("Choose how you’ll open GroundControl");
+  expect(container.textContent).toContain("GroundControl is ready");
+  for (const label of ["I have a domain", "Use Cloudflare Tunnel", "No domain yet", "Keep it private", "Create temporary HTTPS"]) {
+    expect(container.textContent).not.toContain(label);
+  }
+  expect(vi.mocked(fetch).mock.calls.some(([url]) => url === "/api/instance/publish")).toBe(false);
+  expect(container.querySelector('a[href="/projects?start=deploy"]')?.textContent).toBe("Deploy your first app");
+  expect(container.querySelector('a[href="/dashboard"]')).not.toBeNull();
+  expect(container.querySelector('[aria-label="Setup progress"]')).toBeNull();
+  expect(container.textContent).not.toContain("Continue to server scan");
+  expect(verify).not.toHaveBeenCalled();
+  expect(probe).not.toHaveBeenCalled();
+});
+
+it("shows only custom domain choices on request and allows backing out without changes", async () => {
+  temporaryAccess = true;
+  await render(false);
+  await click("Set up a custom domain");
   expect(container.textContent).toContain("I have a domain");
-  expect(container.textContent).toContain("Review your current access below, or configure a permanent domain.");
-  expect(container.textContent).not.toContain("Keep using your private connection");
-  expect(container.textContent).not.toContain("Scan my Docker apps");
+  expect(container.textContent).toContain("Use Cloudflare Tunnel");
+  expect(container.textContent).not.toContain("Temporary HTTPS is already set up");
+  expect(container.textContent).not.toContain("Keep it private");
+  expect(container.querySelector("#gc-cf-token")).toBeNull();
+  await click("Use Cloudflare Tunnel");
+  expect(container.querySelector("#gc-cf-token")).not.toBeNull();
+  await click("Back");
+  expect(container.textContent).toContain("GroundControl is ready");
+  expect(verify).not.toHaveBeenCalled();
+  expect(probe).not.toHaveBeenCalled();
 });
 
 it("retains explicit remote connection setup on a desktop installation", async () => {
@@ -125,7 +150,8 @@ it("shows elapsed scan time without inventing completed stages, then resets on r
   } finally { vi.useRealTimers(); }
 });
 
-it("routes a ready Linux server directly into project setup without AI", async () => {
+it("routes a scanned remote server into project setup without AI", async () => {
+  activeServerIsLocal = false;
   temporaryAccess = true;
   await render(false);
   await click("Continue to server scan");
@@ -135,7 +161,8 @@ it("routes a ready Linux server directly into project setup without AI", async (
   expect(container.querySelector("input")).toBeNull();
 });
 
-it("does not advertise launching when the server scan cannot verify Docker", async () => {
+it("does not advertise launching when a remote scan cannot verify Docker", async () => {
+  activeServerIsLocal = false;
   probe.mockResolvedValueOnce(json({ ...scan, layout: { ...scan.layout, dockerReady: false, dockerStatus: "missing" } }));
   temporaryAccess = true;
   await render(false);

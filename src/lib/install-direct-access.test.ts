@@ -227,11 +227,11 @@ it("hands over one private InstaBox browser URL using the actual dashboard port 
   expect(readFileSync(join(root, "ops"), "utf8").match(/publish 3771 --private/g)).toHaveLength(1);
 });
 
-it.each([{ FAKE_ANON_STATUS: "200" }, { FAKE_REDIRECT: "/" }, { FAKE_INSTANCE: "wrong" }])(
+it.each<Record<string, string>>([{ FAKE_ANON_STATUS: "200" }, { FAKE_REDIRECT: "/" }, { FAKE_INSTANCE: "wrong" }])(
   "does not print either credential when provider protection, redirect or identity checks fail",
   overrides => {
     mockInstaBox();
-    const result = install([], "", true, overrides as Record<string, string>, false);
+    const result = install([], "", true, overrides, false);
     expect(result.status).toBe(1);
     expect(result.stdout).toContain("could not be verified");
     expect(result.stdout + result.stderr).not.toMatch(/ibp_fixture|example-only|127[.]0[.]0[.]1/);

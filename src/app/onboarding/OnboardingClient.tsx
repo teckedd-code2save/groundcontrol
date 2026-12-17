@@ -29,6 +29,7 @@ type ExistingVps = {
 export default function OnboardingClient({ localDesktop }: { localDesktop: boolean }) {
   const router = useRouter();
   const [step, setStep] = useState<WizardStep>("welcome");
+  const [showDomainSetup, setShowDomainSetup] = useState(false);
   /** true when user clicked Add Server or ?add=1 — never auto-probe existing */
   const [addMode, setAddMode] = useState(false);
   const [existingServers, setExistingServers] = useState<ExistingVps[]>([]);
@@ -39,7 +40,9 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
   } | null>(null);
   const [scanError, setScanError] = useState<string | undefined>();
   const [scanResult, setScanResult] = useState<WorkspaceScan | null>(null);
-  const localWorkspace = localDesktop && !addMode && existingServers.some((server) => server.isActive && server.isLocal);
+  const activeLocalHost = !addMode && existingServers.some((server) => server.isActive && server.isLocal);
+  const localWorkspace = localDesktop && activeLocalHost;
+  const installedServer = !localDesktop && activeLocalHost;
 
   const [serverForm, setServerForm] = useState({
     name: "primary",
@@ -529,16 +532,44 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
 
   if (step === "publish") {
     return (
-      <WizardChrome step={step} localWorkspace={localWorkspace}>
-        <h1 className="text-2xl font-semibold tracking-tight">Choose how you’ll open GroundControl</h1>
-        <p className="mt-1 max-w-lg text-xs leading-relaxed text-muted">
-          Review your current access below, or configure a permanent domain.
-          This controls access to your GroundControl dashboard.
+      <WizardChrome step={step} localWorkspace={localWorkspace} hideProgress={installedServer}>
+        <h1 className="text-2xl font-semibold tracking-tight">{showDomainSetup ? "Set up a custom domain" : installedServer ? "GroundControl is ready" : "Dashboard access is ready"}</h1>
+        <p className="mt-1 max-w-lg text-sm leading-relaxed text-muted">
+          {installedServer
+            ? "Deploy to this server using your current dashboard link. A custom domain is optional."
+            : "Keep using the link you opened. A custom domain is optional."}
         </p>
-        <PublishInstanceStep
-          onComplete={() => void runProbe()}
-          onBack={existingServers.length === 0 ? () => setStep("connect") : undefined}
-        />
+        {showDomainSetup ? (
+          <PublishInstanceStep
+            domainOnly
+            completeLabel={installedServer ? "Deploy your first app" : undefined}
+            onComplete={() => installedServer ? router.push("/projects?start=deploy") : void runProbe()}
+            onBack={() => setShowDomainSetup(false)}
+          />
+        ) : (
+          <div className="mt-6 space-y-3">
+            {installedServer ? (
+              <Link href="/projects?start=deploy" className="gc-button gc-button-primary w-full">
+                Deploy your first app
+              </Link>
+            ) : (
+              <button type="button" onClick={() => void runProbe()} className="gc-button gc-button-primary w-full">
+                Continue to server scan →
+              </button>
+            )}
+            <div className="flex flex-wrap items-center gap-4">
+              {installedServer && <Link href="/dashboard" className="gc-button gc-button-quiet">Open dashboard</Link>}
+              {existingServers.length === 0 && (
+                <button type="button" onClick={() => setStep("connect")} className="gc-button gc-button-quiet">
+                  Back
+                </button>
+              )}
+              <button type="button" onClick={() => setShowDomainSetup(true)} className="gc-button gc-button-quiet">
+                Set up a custom domain
+              </button>
+            </div>
+          </div>
+        )}
       </WizardChrome>
     );
   }
@@ -611,7 +642,7 @@ export default function OnboardingClient({ localDesktop }: { localDesktop: boole
   );
 }
 
-function WizardChrome({ children, step, localWorkspace }: { children: React.ReactNode; step: WizardStep; localWorkspace: boolean }) {
+function WizardChrome({ children, step, localWorkspace, hideProgress = false }: { children: React.ReactNode; step: WizardStep; localWorkspace: boolean; hideProgress?: boolean }) {
     const steps: { id: WizardStep; label: string }[] = localWorkspace
       ? [{ id: "publish", label: "Workspace" }, { id: "probing", label: "Scan" }, { id: "ready", label: "Review" }]
       : WIZARD_STEPS;
@@ -624,7 +655,7 @@ function WizardChrome({ children, step, localWorkspace }: { children: React.Reac
             <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-accent">
               GroundControl setup
             </p>
-            <ol aria-label="Setup progress" className="flex flex-wrap gap-2">
+            {!hideProgress && <ol aria-label="Setup progress" className="flex flex-wrap gap-2">
               {steps.map((s, i) => {
                 const active = s.id === step;
                 const done = stepIndex > i || (step === "ready" && s.id !== "ready");
@@ -644,7 +675,7 @@ function WizardChrome({ children, step, localWorkspace }: { children: React.Reac
                   </li>
                 );
               })}
-            </ol>
+            </ol>}
           </div>
           {children}
         </div>

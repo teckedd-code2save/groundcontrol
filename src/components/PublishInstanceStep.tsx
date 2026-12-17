@@ -38,9 +38,13 @@ type PublishMethod = "caddy" | "cloudflare" | "quick_tunnel" | "private";
 export default function PublishInstanceStep({
   onComplete,
   onBack,
+  domainOnly = false,
+  completeLabel = "Continue to server scan →",
 }: {
   onComplete: () => void;
   onBack?: () => void;
+  domainOnly?: boolean;
+  completeLabel?: string;
 }) {
   const [status, setStatus] = useState<PublishStatus | null>(null);
   const [method, setMethod] = useState<PublishMethod>("caddy");
@@ -62,7 +66,7 @@ export default function PublishInstanceStep({
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not load publish status");
       setStatus(data);
-      if (!preserveSelection && data.localDesktop) setMethod("private");
+      if (!domainOnly && !preserveSelection && data.localDesktop) setMethod("private");
       setVerification(data.lastVerification || null);
       if (!preserveSelection && data.mode === "quick_tunnel") setHostname("");
       if (!preserveSelection && data.publicUrl && data.mode !== "quick_tunnel") {
@@ -71,7 +75,10 @@ export default function PublishInstanceStep({
           setHostname(parsed.hostname);
         } catch {}
       }
-      if (!preserveSelection && data.mode && data.mode !== "private") setMethod(data.mode);
+      if (!preserveSelection && data.mode && data.mode !== "private" &&
+        (!domainOnly || data.mode === "caddy" || data.mode === "cloudflare")) {
+        setMethod(data.mode);
+      }
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Could not load publish status");
     } finally {
@@ -194,15 +201,15 @@ export default function PublishInstanceStep({
           detail="Private origin, managed DNS and HTTPS without opening the GC port."
           onClick={() => setMethod("cloudflare")}
         />
-        <MethodCard
+        {!domainOnly && <MethodCard
           active={method === "quick_tunnel"}
           icon={<ShieldCheck className="h-4 w-4" />}
           title={hasTemporaryAccess ? "Temporary HTTPS is already set up" : "No domain yet"}
           detail={usingTemporaryAccess ? "You’re already using this setup link. You can add a permanent address later." : hasTemporaryAccess ? "Use your existing link. Verify it below, or configure a permanent domain." : "Temporary public HTTPS for setup. Configure a permanent domain for ongoing access."}
           onClick={() => setMethod("quick_tunnel")}
-        />
+        />}
         </>}
-        {!hasTemporaryAccess && <MethodCard
+        {!domainOnly && !hasTemporaryAccess && <MethodCard
           active={method === "private"}
           icon={<LockKeyhole className="h-4 w-4" />}
           title="Keep it private"
@@ -324,9 +331,11 @@ export default function PublishInstanceStep({
               <p>This is a public HTTPS sign-in link, not a private-only address. You can close the setup terminal; GroundControl and this tunnel run on the server.</p>
               <p>This temporary connector does not restart automatically after a server reboot. Recreating it gives you a new URL, so bookmarks and agent connections may need updating.</p>
               <p>Quick tunnels have no uptime guarantee and do not support server-sent event streams. Use a permanent domain with a named Cloudflare Tunnel or HTTPS proxy for ongoing access and agents.</p>
-              <button type="button" onClick={() => setMethod("cloudflare")} disabled={working} className="gc-button gc-button-quiet text-[10px]">
-                Set up a permanent domain
-              </button>
+              {!domainOnly && (
+                <button type="button" onClick={() => setMethod("cloudflare")} disabled={working} className="gc-button gc-button-quiet text-[10px]">
+                  Set up a permanent domain
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -372,10 +381,10 @@ export default function PublishInstanceStep({
       <button
         type="button"
         onClick={onComplete}
-        disabled={working || (!verification?.ok && !usingTemporaryAccess)}
+        disabled={working || (!domainOnly && !verification?.ok && !usingTemporaryAccess)}
         className="w-full rounded-md border border-accent/30 bg-accent/10 py-3 text-sm font-mono text-accent hover:bg-accent/20 disabled:cursor-not-allowed disabled:opacity-40"
       >
-        Continue to server scan →
+        {completeLabel}
       </button>
     </div>
   );
