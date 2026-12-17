@@ -26,6 +26,13 @@ export type GithubAppCredentials = {
   events?: string[];
 };
 
+export type GithubAppInstallationPayload = {
+  id: number;
+  repository_selection?: string;
+  suspended_at?: string | null;
+  account?: { login?: string; type?: string };
+};
+
 export type GithubRepositoryPayload = {
   id: number;
   name: string;
@@ -143,6 +150,21 @@ export function createGithubAppJwt(appId: string, privateKey: string, nowSeconds
     privateKey,
     { algorithm: "RS256", issuer: appId, expiresIn: "9m" }
   );
+}
+
+export async function listGithubAppInstallations(appId: string, privateKey: string): Promise<GithubAppInstallationPayload[]> {
+  const installations: GithubAppInstallationPayload[] = [];
+  const authorization = `Bearer ${createGithubAppJwt(appId, privateKey)}`;
+  for (let page = 1; page <= 20; page += 1) {
+    const results = await githubFetch<GithubAppInstallationPayload[]>(`/app/installations?per_page=100&page=${page}`, {
+      headers: { Authorization: authorization },
+      cache: "no-store",
+      signal: AbortSignal.timeout(12_000),
+    });
+    installations.push(...results);
+    if (results.length < 100) return installations;
+  }
+  return installations;
 }
 
 export async function createGithubInstallationToken(input: {
