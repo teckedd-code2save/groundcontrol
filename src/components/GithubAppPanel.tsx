@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   ExternalLink,
@@ -99,6 +99,9 @@ export default function GithubAppPanel({ projectImport = false, onRepositoryAcce
   const [operation, setOperation] = useState<"create" | "sync" | "registry" | "disconnect" | null>(null);
   const [message, setMessage] = useState<{ tone: "success" | "error"; text: string } | null>(null);
 
+  const returningFromGithub = useRef(false);
+  const syncInFlight = useRef(false);
+
   const load = useCallback(async () => {
     setLoading(true);
     try {
@@ -177,7 +180,9 @@ export default function GithubAppPanel({ projectImport = false, onRepositoryAcce
     }
   }
 
-  async function syncRepositories() {
+  const syncRepositories = useCallback(async (quiet = false) => {
+    if (syncInFlight.current) return;
+    syncInFlight.current = true;
     setOperation("sync");
     setMessage(null);
     try {
@@ -188,11 +193,27 @@ export default function GithubAppPanel({ projectImport = false, onRepositoryAcce
       setMessage({ tone: "success", text: "GitHub repository access refreshed." });
       onRepositoryAccessReady?.();
     } catch (error) {
-      setMessage({ tone: "error", text: error instanceof Error ? error.message : "Repository sync failed" });
+      if (!quiet) setMessage({ tone: "error", text: error instanceof Error ? error.message : "Could not check repository access." });
     } finally {
+      syncInFlight.current = false;
       setOperation(null);
     }
-  }
+  }, [load, onRepositoryAccessReady]);
+
+  useEffect(() => {
+    if (!projectImport) return;
+    const checkOnReturn = () => {
+      if (!returningFromGithub.current || document.visibilityState === "hidden") return;
+      returningFromGithub.current = false;
+      void syncRepositories(true);
+    };
+    window.addEventListener("focus", checkOnReturn);
+    document.addEventListener("visibilitychange", checkOnReturn);
+    return () => {
+      window.removeEventListener("focus", checkOnReturn);
+      document.removeEventListener("visibilitychange", checkOnReturn);
+    };
+  }, [projectImport, syncRepositories]);
 
   async function saveRegistry() {
     setOperation("registry");
@@ -241,6 +262,34 @@ export default function GithubAppPanel({ projectImport = false, onRepositoryAcce
       ? "Connect a repo"
       : "Not connected";
 
+  if (projectImport && state.app) {
+    return (
+      <section className="space-y-4" aria-label="GitHub repository access">
+        <div className="flex items-start gap-3">
+          <FolderGit2 className="mt-0.5 h-5 w-5 shrink-0 text-muted" aria-hidden="true" />
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold">Repository access</h2>
+            <p className="mt-1 text-sm leading-relaxed text-muted">
+              Choose the repos to share on GitHub. If they don’t appear when you return, check access here.
+            </p>
+          </div>
+        </div>
+        {message?.tone === "error" && <p role="alert" className="text-sm text-error">{message.text}</p>}
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          <button type="button" onClick={() => void syncRepositories()} disabled={operation !== null} className="gc-button gc-button-primary min-h-10 font-sans">
+            <RefreshCw className={operation === "sync" ? "h-4 w-4 motion-safe:animate-spin" : "h-4 w-4"} aria-hidden="true" />
+            {operation === "sync" ? "Checking access…" : "Check repository access"}
+          </button>
+          <a href={`https://github.com/apps/${state.app.slug}/installations/new`}
+            target="_blank" rel="noreferrer" onClick={() => { returningFromGithub.current = true; }}
+            className="gc-button gc-button-quiet min-h-10 font-sans">
+            Choose repos on GitHub <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+          </a>
+        </div>
+      </section>
+    );
+  }
+
   return (
     <section className="overflow-hidden border border-border bg-card">
       <div className="flex flex-col gap-4 border-b border-border px-5 py-4 lg:flex-row lg:items-center lg:justify-between">
@@ -271,7 +320,7 @@ export default function GithubAppPanel({ projectImport = false, onRepositoryAcce
             >
               {projectImport ? "Choose repositories on GitHub" : "Connect Repo"} <ExternalLink className="h-3 w-3" />
             </a>
-            <button type="button" onClick={syncRepositories} disabled={operation !== null} className="gc-button gc-button-secondary text-[10px]">
+            <button type="button" onClick={() => void syncRepositories()} disabled={operation !== null} className="gc-button gc-button-secondary text-[10px]">
               <RefreshCw className={`h-3 w-3 ${operation === "sync" ? "animate-spin" : ""}`} />
               {projectImport ? "Refresh repository list" : "Sync"}
             </button>

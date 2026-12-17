@@ -71,7 +71,29 @@ it("reopens the same picker after GitHub creates the app and refreshes repositor
   expect(document.body.textContent).toContain("Import from GitHub");
   expect(document.querySelector('a[href="https://github.com/apps/demo-app/installations/new"]')).not.toBeNull();
   expect(document.body.textContent).not.toContain("Disconnect");
-  await click("Refresh repository list");
+  expect(document.querySelectorAll('[role="dialog"] .gc-button-primary')).toHaveLength(1);
+  expect(document.body.textContent).not.toContain("Change source");
+  await click("Check repository access");
   expect(document.body.textContent).toContain("team/portal");
   expect(added).not.toHaveBeenCalled();
+});
+
+it("checks for repositories when the user returns from GitHub", async () => {
+  const sync = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url === "/api/github/app") return Response.json({ app: { slug: "demo-app" }, requirements: {}, installations: [], publicUrl: "https://gc.example.test" });
+    if (url === "/api/github/registry") return Response.json({});
+    if (url === "/api/github/app/sync") { sync(); return Response.json({}); }
+    return Response.json(sync.mock.calls.length ? { access: "github_app", repositories: [repository] } : { access: "public", repositories: [] });
+  }));
+  await act(async () => root.render(<AddProjectFlow openGitHubSetup onClose={close} onAdded={added} />));
+  const link = document.querySelector<HTMLAnchorElement>('a[href="https://github.com/apps/demo-app/installations/new"]')!;
+  await act(async () => {
+    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    link.click();
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(sync).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain("team/portal");
 });
