@@ -25,6 +25,7 @@ DIRECT_BIND_LINE=""
 DIRECT_PROBLEM="no_address"
 PUBLIC_URL=""
 BROWSER_LINK=""
+DASHBOARD_URL=""
 HOST_PUBLISHER=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
@@ -72,6 +73,7 @@ Usage:
 Options:
   --version TAG        Container tag/short SHA. Default: latest.
   --port PORT          Loopback host port. Default: 3003.
+  --dashboard-url URL Use an existing HTTPS port-forwarding URL instead of detecting an IP.
   --dir PATH           Install directory. Default: /opt/groundcontrol.
   --claim-ttl MINUTES  One-time human claim lifetime, 5-120. Default: 30.
   --private            Keep access private; do not create temporary HTTPS.
@@ -97,6 +99,9 @@ while [ "$#" -gt 0 ]; do
     --port)
       [ "$#" -ge 2 ] || fail "--port needs a value"
       HOST_PORT="$2"; shift 2 ;;
+    --dashboard-url)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--dashboard-url needs an HTTPS origin"
+      DASHBOARD_URL="${2%/}"; shift 2 ;;
     --dir)
       [ "$#" -ge 2 ] || fail "--dir needs a value"
       INSTALL_DIR="$2"; shift 2 ;;
@@ -124,6 +129,12 @@ while [ "$#" -gt 0 ]; do
 done
 
 case "$ACCESS" in auto|temporary|private) ;; *) fail "--access must be auto, private or temporary" ;; esac
+
+if [ -n "$DASHBOARD_URL" ]; then
+  [[ "$DASHBOARD_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] ||
+    fail "--dashboard-url expects an HTTPS origin without a path, token, or query"
+  [ "$ACCESS" = auto ] || fail "--dashboard-url cannot be combined with private or temporary access"
+fi
 
 is_trusted_direct_ip() {
   local addr="$1" a b c d
@@ -333,6 +344,20 @@ prepare_instabox_access() {
 }
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
+  if [ "$HOST_PUBLISHER" = forwarded ]; then
+    local probe
+    if ! probe="$(curl -q --noproxy '*' --proto '=https' -fsS --max-time 12 "$DASHBOARD_URL/api/auth/claim" 2>/dev/null)" ||
+      [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
+      fail "GroundControl is running, but the HTTPS address did not reach this instance. Forward TCP $HOST_PORT through your sandbox provider, then rerun. No reset is needed."
+    fi
+    PUBLIC_URL="$DASHBOARD_URL"
+    OWNER_BASE="$PUBLIC_URL"
+    BROWSER_LINK="$PUBLIC_URL/login"
+    if [ "$STAGE" = claim_required ]; then BROWSER_LINK="$PUBLIC_URL/claim#token=$CLAIM_TOKEN"; fi
+    ACCESS_MODE="forwarded"
+    ACCESS_STATUS="ready"
+    return
+  fi
   if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ]; then
     if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
       DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
@@ -399,7 +424,9 @@ prepare_owner_access() {
 owner_access_guidance() {
   if [ -n "$BROWSER_LINK" ]; then
     log "Open GroundControl: $BROWSER_LINK"
-    log "Keep this private InstaBox link out of recordings and shared screenshots."
+    if [ "$ACCESS_MODE" = "instabox_private" ] || [ "$STAGE" = "claim_required" ]; then
+      log "Keep this link out of recordings and shared screenshots."
+    fi
     log "You can close this terminal. GroundControl keeps running on the server."
   elif [ -n "$DIRECT_URL" ]; then
     log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
@@ -600,7 +627,9 @@ fi
 # Prefer the host's managed HTTPS route when the trusted host helper is
 # available. An internal SSH peer alone does not make a browser route.
 if [ "$ACCESS" = auto ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
-  if [ -f "$INSTALL_DIR/.instabox-dashboard-link" ] ||
+  if [ -n "$DASHBOARD_URL" ]; then
+    HOST_PUBLISHER="forwarded"
+  elif [ -f "$INSTALL_DIR/.instabox-dashboard-link" ] ||
      { [ "$UPGRADE" -eq 0 ] && [ -z "$DIRECT_IP" ] && command -v instabox-port >/dev/null 2>&1; }; then
     HOST_PUBLISHER="instabox"
   fi
