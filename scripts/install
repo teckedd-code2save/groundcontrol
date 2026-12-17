@@ -245,8 +245,9 @@ else
 fi
 
 finish_setup_guidance() {
-  log "Next: open the setup or sign-in link and finish the server scan."
-  log "Choose Deploy your first app. GroundControl checks what the app needs before launch."
+  if [ "$ACCESS_STATUS" = "ready" ] || [ "$ACCESS_MODE" = "private" ]; then
+    log "Next: open GroundControl and choose Deploy your first app."
+  fi
 }
 
 read_dashboard_access_preference() {
@@ -277,6 +278,8 @@ prepare_instabox_access() {
   flock -n 8 || fail "GroundControl is running and another setup is preparing its InstaBox link. Retry shortly."
   if [ -f "$saved" ]; then
     IFS= read -r link < "$saved" || fail "The saved InstaBox access link could not be read."
+  elif [ "$UPGRADE" -eq 1 ]; then
+    fail "The saved InstaBox dashboard route disappeared during the upgrade. No route was created or changed."
   else
     log "[install] publishing the existing dashboard port privately through InstaBox"
     output="$(NO_COLOR=1 instabox-port publish "$HOST_PORT" --private 2>/dev/null)" ||
@@ -330,7 +333,7 @@ prepare_instabox_access() {
 }
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
-  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
+  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ]; then
     if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
       DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
       OWNER_BASE="$DIRECT_URL"
@@ -352,8 +355,11 @@ prepare_owner_access() {
     return
   fi
   if [ "$UPGRADE" -eq 1 ]; then
-    # An upgrade does not inspect or change access. Do not imply an active public route became private.
-    ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
+    # Do not create or rotate an access route during an upgrade.
+    # Explicit private mode can still print the local SSH recovery path.
+    if [ "$ACCESS" != "private" ]; then
+      ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
+    fi
   fi
   if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
     ACCESS_STATUS="unavailable"
@@ -403,8 +409,9 @@ owner_access_guidance() {
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
+  elif [ "$ACCESS_MODE" = "unchanged" ]; then
+    log "No browser address was verified. Use your existing dashboard address; this upgrade did not change access."
   else
-    [ "$ACCESS_MODE" != "unchanged" ] || log "Existing publishing settings were preserved; public access was not checked by this upgrade."
     log "Private access: http://127.0.0.1:$HOST_PORT${CLAIM_PATH:-/login}"
     log "From another computer use: ssh -N -L $HOST_PORT:127.0.0.1:$HOST_PORT <user>@<server>"
   fi
@@ -592,9 +599,11 @@ if [ -f "$INSTALL_DIR/.env" ]; then
 fi
 # Prefer the host's managed HTTPS route when the trusted host helper is
 # available. An internal SSH peer alone does not make a browser route.
-if [ "$ACCESS" = auto ] && [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] &&
-   [ "$UNINSTALL" -eq 0 ] && [ -z "$DIRECT_IP" ] && command -v instabox-port >/dev/null 2>&1; then
-  HOST_PUBLISHER="instabox"
+if [ "$ACCESS" = auto ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
+  if [ -f "$INSTALL_DIR/.instabox-dashboard-link" ] ||
+     { [ "$UPGRADE" -eq 0 ] && [ -z "$DIRECT_IP" ] && command -v instabox-port >/dev/null 2>&1; }; then
+    HOST_PUBLISHER="instabox"
+  fi
 fi
 # Fresh installs add the listener here; supported existing installs reconcile it separately.
 if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] && [ -z "$HOST_PUBLISHER" ] &&
@@ -1014,7 +1023,6 @@ if [ "$STAGE" = "already_claimed" ]; then
     else
       log "GroundControl is already claimed and healthy."
       log "Instance: $INSTANCE_ID"
-      log "Local endpoint: http://127.0.0.1:$HOST_PORT"
     fi
   fi
   [ "$JSON_MODE" -eq 1 ] || owner_access_guidance
