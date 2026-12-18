@@ -214,7 +214,7 @@ if [ "$MODE" = remote ]; then
   printf 'Connecting to %s using your SSH settings…\n' "$TARGET"
   ssh "${SSH_ARGS[@]}" -M -N -f "$TARGET" || fail "SSH connection failed. Check the address and account. If this server uses a specific key, rerun setup and enter its path, or use --remote user@server -i /path/to/key. Saved SSH aliases and agent keys remain supported."
   if [ "$PRIVATE" -eq 0 ]; then
-    printf 'Setup will use a trusted server address if available, or open a private SSH link. You can add HTTPS later.\n'
+    printf 'Setup will check the dashboard address for this server. You can add a custom domain later.\n'
   fi
   ui_step 2 'Prepare GroundControl and access'
   printf 'Installing GroundControl on %s…\n' "$TARGET"
@@ -237,34 +237,44 @@ fetch "$base/install.sha256" "$task_dir/install.sha256"
 (cd "$task_dir" && sha256sum -c install.sha256) >&2
 version="$1"
 private="$3"
+address="$4"
 set -- --version "$version" --json
 [ "$private" = 0 ] || set -- "$@" --private
-if [ "$(id -u)" = 0 ]; then bash "$task_dir/install" "$@";
-else sudo -n env SSH_CONNECTION="${SSH_CONNECTION:-}" bash "$task_dir/install" "$@"; fi
+if [ "$(id -u)" = 0 ]; then GC_INSTALLER_SSH_ADDRESS="$address" bash "$task_dir/install" "$@";
+else sudo -n env SSH_CONNECTION="${SSH_CONNECTION:-}" GC_INSTALLER_SSH_ADDRESS="$address" bash "$task_dir/install" "$@"; fi
 REMOTE
-  RESULT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "sh -s -- $(quote "$VERSION") $(quote "$INSTALLER_REF") $(quote "$PRIVATE")" < "$CONTROL_DIR/install.sh") || fail "Server setup could not finish. Your SSH connection will close; rerun this command after correcting the message above."
+  RESULT=$(ssh "${SSH_ARGS[@]}" "$TARGET" "sh -s -- $(quote "$VERSION") $(quote "$INSTALLER_REF") $(quote "$PRIVATE") $(quote "${TARGET##*@}")" < "$CONTROL_DIR/install.sh") || fail "Server setup could not finish. Your SSH connection will close; rerun this command after correcting the message above."
   read_result
   ACCESS_MODE=$(field accessMode)
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = private ]; then
-    printf 'Opening GroundControl over a private SSH connection.\n'
-    PRIVATE=1
+    fail "GroundControl has no reachable dashboard address. Allow TCP 8000 from your IP and confirm your provider forwards it to this server, then rerun the same command. No reset is needed."
   fi
   if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = direct ]; then
     DIRECT_URL=$(field directUrl)
     DIRECT_INSTANCE=$(field instanceId)
     if [[ "$DIRECT_URL" =~ ^http://([0-9]{1,3}\.){3}[0-9]{1,3}:[0-9]{1,5}$ ]] &&
       [ -n "$DIRECT_INSTANCE" ] &&
-      DIRECT_PROBE=$(curl --noproxy '*' -fsS --max-time 5 "$DIRECT_URL/api/auth/claim") &&
+      DIRECT_PROBE=$(curl -q --noproxy '*' -fsS --max-time 5 "$DIRECT_URL/api/auth/claim") &&
       [ "$(printf '%s' "$DIRECT_PROBE" | sed -n 's/.*"instanceId":"\([^"]*\)".*/\1/p')" = "$DIRECT_INSTANCE" ]; then
       ui_step 3 'Open GroundControl'
       [ "$STAGE" != claim_required ] || printf 'Keep this one-time setup link out of recordings and shared screenshots.\n'
       ui_link "$DIRECT_URL$PAGE"
-      printf 'Use this address on your trusted network. You can close this terminal and add HTTPS later.\n'
+      printf 'You can close this terminal. HTTP is not encrypted. Keep this port restricted and add a domain with HTTPS for public sign-in.\n'
       ui_next_steps
       exit 0
     fi
-    printf 'The server address is not reachable from this computer. Opening a private SSH connection instead.\n'
-    PRIVATE=1
+    fail "GroundControl is running, but this computer couldn't reach its dashboard. Check that the dashboard port (TCP 8000 by default) is allowed from your IP in the server firewall and rerun the same command. No reset is needed."
+  fi
+  if [ "$PRIVATE" -eq 0 ] && [ "$ACCESS_MODE" = instabox_private ]; then
+    BROWSER_LINK=$(field browserLink)
+    if [[ ! "$BROWSER_LINK" =~ ^https://[A-Za-z0-9][A-Za-z0-9.-]*/(claim|login)[?]_token=ibp_[A-Za-z0-9_-]+([#]token=gc_claim_[A-Za-z0-9_-]+)?$ ]]; then
+      fail "GroundControl is running, but the installer did not return a valid private InstaBox link."
+    fi
+    ui_step 3 'Open GroundControl'
+    ui_link "$BROWSER_LINK"
+    printf 'Keep this private InstaBox link out of recordings and shared screenshots. You can close this terminal.\n'
+    ui_next_steps
+    exit 0
   fi
   if [ "$PRIVATE" -eq 0 ]; then
     PUBLIC_URL=$(field publicUrl)

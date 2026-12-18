@@ -17,9 +17,16 @@ INSTALL_DIR="/opt/groundcontrol"
 JSON_MODE=0
 ACCESS="auto"
 DIRECT_IP=""
+DIRECT_ADDRESS=""
+DIRECT_PORT="8000"
+LEGACY_DIRECT=0
 DIRECT_URL=""
 DIRECT_BIND_LINE=""
+DIRECT_PROBLEM="no_address"
 PUBLIC_URL=""
+BROWSER_LINK=""
+DASHBOARD_URL=""
+HOST_PUBLISHER=""
 ACCESS_MODE="private"
 ACCESS_STATUS="private"
 ACCESS_CHANGED=false
@@ -66,6 +73,7 @@ Usage:
 Options:
   --version TAG        Container tag/short SHA. Default: latest.
   --port PORT          Loopback host port. Default: 3003.
+  --dashboard-url URL Use the host's forwarded HTTPS origin on proxy-only hosts.
   --dir PATH           Install directory. Default: /opt/groundcontrol.
   --claim-ttl MINUTES  One-time human claim lifetime, 5-120. Default: 30.
   --private            Keep access private; do not create temporary HTTPS.
@@ -76,8 +84,12 @@ Options:
   --uninstall          Remove the GroundControl runtime while preserving data and install files.
   -h, --help           Show this help.
 
-Setup prefers a trusted LAN or VPN address and otherwise uses loopback.
-Temporary public HTTPS is opt-in. Add a domain and HTTPS later if needed.
+A fresh server uses http://<server-ip>:8000 when a usable IPv4 is available.
+On InstaBox, the built-in publisher can provide a private HTTPS link instead.
+On a proxy-only sandbox, forward the dashboard host port (default TCP 3003)
+from the provider's Ports panel and pass its HTTPS origin with --dashboard-url.
+Keep TCP 8000 restricted to trusted access. Add a domain with HTTPS later.
+Temporary public HTTPS and private SSH access are opt-in.
 USAGE
 }
 
@@ -89,6 +101,9 @@ while [ "$#" -gt 0 ]; do
     --port)
       [ "$#" -ge 2 ] || fail "--port needs a value"
       HOST_PORT="$2"; shift 2 ;;
+    --dashboard-url)
+      [ "$#" -ge 2 ] && [ -n "$2" ] || fail "--dashboard-url needs an HTTPS origin"
+      DASHBOARD_URL="${2%/}"; shift 2 ;;
     --dir)
       [ "$#" -ge 2 ] || fail "--dir needs a value"
       INSTALL_DIR="$2"; shift 2 ;;
@@ -117,6 +132,12 @@ done
 
 case "$ACCESS" in auto|temporary|private) ;; *) fail "--access must be auto, private or temporary" ;; esac
 
+if [ -n "$DASHBOARD_URL" ]; then
+  [[ "$DASHBOARD_URL" =~ ^https://[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?([.][A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] ||
+    fail "--dashboard-url expects an HTTPS origin without a path, token, or query"
+  [ "$ACCESS" = auto ] || fail "--dashboard-url cannot be combined with private or temporary access"
+fi
+
 is_trusted_direct_ip() {
   local addr="$1" a b c d
   [[ "$addr" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
@@ -125,6 +146,63 @@ is_trusted_direct_ip() {
   [ "$a" -eq 10 ] || { [ "$a" -eq 172 ] && [ "$b" -ge 16 ] && [ "$b" -le 31 ]; } ||
     { [ "$a" -eq 192 ] && [ "$b" -eq 168 ]; } ||
     { [ "$a" -eq 100 ] && [ "$b" -ge 64 ] && [ "$b" -le 127 ]; }
+}
+
+is_public_ipv4() {
+  local addr="$1" a b c d
+  [[ "$addr" =~ ^(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]] || return 1
+  IFS=. read -r a b c d <<< "$addr"
+  [ "$a" -gt 0 ] && [ "$a" -lt 224 ] && [ "$a" -ne 127 ] &&
+    [ "$b" -le 255 ] && [ "$c" -le 255 ] && [ "$d" -le 255 ] || return 1
+  ! is_trusted_direct_ip "$addr" || return 1
+  case "$a.$b.$c" in
+    169.254.*|192.0.0|192.0.2|192.88.99|198.18.*|198.19.*|198.51.100|203.0.113) return 1 ;;
+  esac
+}
+
+detect_box_http() {
+  command -v ip >/dev/null 2>&1 || { DIRECT_PROBLEM="ip_missing"; return 0; }
+  local client client_port server server_port requested dev address listeners published
+  read -r client client_port server server_port <<< "${SSH_CONNECTION:-}"
+  requested="${GC_INSTALLER_SSH_ADDRESS:-}"
+  # On NAT-backed VPSs only use the public IP supplied as the SSH destination,
+  # bound to the local interface that actually accepted that SSH connection.
+  if is_public_ipv4 "$requested" && { is_trusted_direct_ip "$server" || [ "$requested" = "$server" ]; } &&
+     ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$server" >/dev/null; then
+    DIRECT_IP="$server"
+    DIRECT_ADDRESS="$requested"
+  elif is_public_ipv4 "$server" &&
+     ip -o -4 addr show scope global | awk '{split($4,a,"/"); print a[1]}' | grep -Fx -- "$server" >/dev/null; then
+    DIRECT_IP="$server"
+    DIRECT_ADDRESS="$server"
+  else
+    dev="$(ip -4 route show default | awk '{for(i=1;i<NF;i++)if($i=="dev")print $(i+1)}' | sort -u)"
+    if [[ "$dev" =~ ^[A-Za-z0-9_.:-]+$ ]]; then
+      address="$(ip -o -4 addr show dev "$dev" scope global | awk '{split($4,a,"/"); print a[1]}')"
+      if is_public_ipv4 "$address"; then
+        DIRECT_IP="$address"
+        DIRECT_ADDRESS="$address"
+      fi
+    fi
+    if [ -z "$DIRECT_IP" ]; then
+      DIRECT_IP="$(detect_trusted_direct_ip)"
+      DIRECT_ADDRESS="$DIRECT_IP"
+    fi
+  fi
+  [ -n "$DIRECT_IP" ] || return 0
+  if command -v ss >/dev/null 2>&1; then
+    listeners="$(ss -H -ltn 'sport = :8000')" || listeners=unknown
+  else
+    listeners="$(awk '$2 ~ /:1F40$/ && $4 == "0A" {print $2}' /proc/net/tcp /proc/net/tcp6 2>/dev/null)" ||
+      listeners="$(awk '$2 ~ /:1F40$/ && $4 == "0A" {print $2}' /proc/net/tcp 2>/dev/null)" || listeners=unknown
+  fi
+  published="$(docker ps --format '{{.Ports}}')" || published=unknown
+  if [ -n "$listeners" ] || [ "$published" = unknown ] || grep -Eq ':8000->' <<< "$published"; then
+    log "[install] TCP 8000 is unavailable or in use; no listener was added"
+    DIRECT_IP=""; DIRECT_ADDRESS=""; DIRECT_PROBLEM="port_busy"
+  else
+    log "[install] binding dashboard HTTP to $DIRECT_IP:8000; restrict this port to your trusted network"
+  fi
 }
 
 detect_trusted_direct_ip() {
@@ -180,27 +258,159 @@ else
 fi
 
 finish_setup_guidance() {
-  log "Next: open the setup or sign-in link and finish the server scan."
-  log "Choose Deploy your first app. GroundControl checks what the app needs before launch."
+  if [ "$ACCESS_STATUS" = "ready" ] || [ "$ACCESS_MODE" = "private" ]; then
+    log "Next: open GroundControl and choose Deploy your first app."
+  fi
+}
+
+read_dashboard_access_preference() {
+  local app_settings
+  app_settings="$(docker exec -w /app groundcontrol-web node -e '
+    const {PrismaClient} = require("@prisma/client");
+    const db = new PrismaClient();
+    db.appConfig.count({where:{key:{in:["groundcontrol_public_url","groundcontrol_publish_mode"]},value:{not:""}}})
+      .then(n=>process.stdout.write(n ? "configured" : "unset"))
+      .catch(()=>{ process.exitCode=1; }).finally(()=>db.$disconnect());
+  ')" || return 1
+  if grep -Eq '^GC_INSTALLER_ACCESS=(private|temporary)$' "$INSTALL_DIR/.env"; then
+    printf 'configured'
+  else
+    printf '%s' "$app_settings"
+  fi
+}
+
+prepare_instabox_access() {
+  local link output origin provider_token headers location cookie_jar verify_dir probe status base_path
+  local saved="$INSTALL_DIR/.instabox-dashboard-link"
+  if [ "$EXISTING" -eq 1 ] && [ ! -f "$saved" ]; then
+    [ "$(read_dashboard_access_preference)" = unset ] ||
+      fail "GroundControl has an existing access preference; it was preserved. No new InstaBox link was created."
+  fi
+  command -v flock >/dev/null || fail "GroundControl is running. Install util-linux to safely publish its InstaBox link, then rerun."
+  exec 8>"$INSTALL_DIR/.instabox-dashboard.lock"
+  flock -n 8 || fail "GroundControl is running and another setup is preparing its InstaBox link. Retry shortly."
+  if [ -f "$saved" ]; then
+    IFS= read -r link < "$saved" || fail "The saved InstaBox access link could not be read."
+  elif [ "$UPGRADE" -eq 1 ]; then
+    fail "The saved InstaBox dashboard route disappeared during the upgrade. No route was created or changed."
+  else
+    log "[install] publishing the existing dashboard port privately through InstaBox"
+    output="$(NO_COLOR=1 instabox-port publish "$HOST_PORT" --private 2>/dev/null)" ||
+      fail "GroundControl is running, but InstaBox could not publish its dashboard port privately. Check the machine’s Ports panel and rerun."
+    link="$(printf '%s\n' "$output" | awk 'NF == 1 && $1 ~ /^https:/ {print $1}')"
+    unset output
+  fi
+  # Accept exactly the provider's port link, not URLs from other output,
+  # shell syntax, arbitrary URL queries, credentials, or fragments.
+  if [[ "$link" =~ ^(https://${HOST_PORT}-[A-Za-z0-9-]+[.][A-Za-z0-9.-]+)(/)?[?]_token=(ibp_[A-Za-z0-9_-]+)$ ]]; then
+    origin="${BASH_REMATCH[1]}"
+    provider_token="${BASH_REMATCH[3]}"
+  else
+    fail "GroundControl is running, but InstaBox did not return the expected private dashboard link. No URL was handed off."
+  fi
+  if [ ! -f "$saved" ]; then
+    (umask 077; printf '%s\n' "$link" > "$saved")
+    ACCESS_CHANGED=true
+  fi
+
+  base_path="/login"
+  [ "$STAGE" != claim_required ] || base_path="/claim"
+  verify_dir="$(mktemp -d)"
+  headers="$verify_dir/headers"
+  cookie_jar="$verify_dir/cookies"
+  local verified=0
+  # Check the browser-facing flow: token sets a cookie, then redirects to the
+  # same claim/login path (a browser keeps the original claim fragment).
+  # Do not send the GroundControl claim token or log the InstaBox token.
+  if status="$(curl -q --noproxy '*' -sS --max-time 8 -o /dev/null -w '%{http_code}' "$origin/api/auth/claim" 2>/dev/null)" &&
+    [ "$status" = 401 ] &&
+    printf 'url = "%s%s?_token=%s"\n' "$origin" "$base_path" "$provider_token" |
+      curl -q --config - --noproxy '*' --proto '=https' -sS --max-time 12 -o /dev/null -D "$headers" -c "$cookie_jar" 2>/dev/null; then
+    location="$(awk 'tolower($1) == "location:" {gsub(/\r/, "", $2); print $2}' "$headers" | tail -n 1)"
+    if { [ "$location" = "$base_path" ] || [ "$location" = "$origin$base_path" ]; } &&
+      grep -q '__Host-instabox_port_auth' "$cookie_jar" &&
+      probe="$(curl -q --noproxy '*' --proto '=https' -fsS --max-time 8 -b "$cookie_jar" "$origin/api/auth/claim" 2>/dev/null)" &&
+      [ -n "$INSTANCE_ID" ] && [ "$(json_string_field "$probe" instanceId)" = "$INSTANCE_ID" ]; then
+      verified=1
+    fi
+  fi
+  rm -rf -- "$verify_dir"
+  [ "$verified" -eq 1 ] ||
+    fail "GroundControl is running, but the private InstaBox browser link could not be verified. Check the machine’s Ports panel and rerun. No reset is needed."
+
+  PUBLIC_URL="$origin"
+  BROWSER_LINK="$origin$base_path?_token=$provider_token"
+  if [ "$STAGE" = claim_required ]; then BROWSER_LINK="$BROWSER_LINK#token=$CLAIM_TOKEN"; fi
+  ACCESS_MODE="instabox_private"
+  ACCESS_STATUS="ready"
+}
+print_forwarded_access_help() {
+  log "Proxy-only sandbox? In your provider's Ports panel, forward TCP $HOST_PORT and copy the HTTPS origin."
+  log "Rerun the same installer with --dashboard-url 'https://YOUR-FORWARDED-HOST'."
+  log "If GroundControl is already running, omit --upgrade. No reset is needed."
+  log "Guide: https://github.com/teckedd-code2save/groundcontrol/blob/main/docs/start-from-your-computer.md#proxy-only-linux-sandboxes"
 }
 
 prepare_owner_access() {
   PUBLIC_URL=""; ACCESS_MODE="private"; ACCESS_STATUS="private"
-  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ] && [ "$UPGRADE" -eq 0 ]; then
-    if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$HOST_PORT" >/dev/null; then
-      DIRECT_URL="http://$DIRECT_IP:$HOST_PORT"
+  if [ "$HOST_PUBLISHER" = forwarded ]; then
+    local probe
+    if ! probe="$(curl -q --noproxy '*' --proto '=https' -fsS --max-time 12 "$DASHBOARD_URL/api/auth/claim" 2>/dev/null)" ||
+      [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
+      log "GroundControl is running, but that HTTPS address did not reach this instance."
+      print_forwarded_access_help
+      fail "Verify the provider forwards to TCP $HOST_PORT, then retry."
+    fi
+    PUBLIC_URL="$DASHBOARD_URL"
+    OWNER_BASE="$PUBLIC_URL"
+    BROWSER_LINK="$PUBLIC_URL/login"
+    if [ "$STAGE" = claim_required ]; then BROWSER_LINK="$PUBLIC_URL/claim#token=$CLAIM_TOKEN"; fi
+    ACCESS_MODE="forwarded"
+    ACCESS_STATUS="ready"
+    return
+  fi
+  if [ -n "$DIRECT_IP" ] && [ "$ACCESS" = "auto" ]; then
+    if docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null; then
+      DIRECT_URL="http://$DIRECT_ADDRESS:$DIRECT_PORT"
       OWNER_BASE="$DIRECT_URL"
       ACCESS_MODE="direct"
       ACCESS_STATUS="ready"
+      if [ "$JSON_MODE" -ne 1 ]; then
+        local probe
+        if ! probe="$(curl -q --noproxy '*' -fsS --max-time 5 "http://$DIRECT_IP:$DIRECT_PORT/api/auth/claim")" ||
+          [ -z "$INSTANCE_ID" ] || [ "$(json_string_field "$probe" instanceId)" != "$INSTANCE_ID" ]; then
+          fail "GroundControl is running but its dashboard did not answer on TCP $DIRECT_PORT. Check the port and rerun the same install command. No reset is needed."
+        fi
+      fi
       return
     fi
   fi
+  if [ "$HOST_PUBLISHER" = instabox ]; then
+    prepare_instabox_access
+    OWNER_BASE="$PUBLIC_URL"
+    return
+  fi
   if [ "$UPGRADE" -eq 1 ]; then
-    # An upgrade does not inspect or change access. Do not imply an active public route became private.
-    ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
+    # Do not create or rotate an access route during an upgrade.
+    # Explicit private mode can still print the local SSH recovery path.
+    if [ "$ACCESS" != "private" ]; then
+      ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"
+    fi
   fi
   if [ "$UPGRADE" -eq 0 ] && [ "$ACCESS" = "auto" ]; then
-    log "[install] no confirmed LAN/VPN listener; using private SSH access"
+    ACCESS_STATUS="unavailable"
+    if [ "$JSON_MODE" -ne 1 ]; then
+      if [ "$DIRECT_PROBLEM" = "port_busy" ]; then
+        fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
+      fi
+      if [ "$DIRECT_PROBLEM" = "ip_missing" ]; then
+        log "Cannot detect this server’s IPv4: the ip command is missing. On a VPS, install iproute2 and rerun."
+      else
+        log "On a VPS with a reachable IP, allow TCP $DIRECT_PORT only from trusted clients and rerun."
+      fi
+      print_forwarded_access_help
+      fail "No reachable dashboard address is configured."
+    fi
     OWNER_BASE="http://127.0.0.1:$HOST_PORT"
     return
   fi
@@ -226,15 +436,29 @@ prepare_owner_access() {
 }
 
 owner_access_guidance() {
-  if [ -n "$DIRECT_URL" ]; then
-    log "Open on your trusted network: $DIRECT_URL${CLAIM_PATH:-/login}"
-    log "Keep this HTTP port off the public internet. Add a domain with HTTPS later if you need public access."
+  if [ -n "$BROWSER_LINK" ]; then
+    log "Open GroundControl: $BROWSER_LINK"
+    if [ "$ACCESS_MODE" = "instabox_private" ] || [ "$STAGE" = "claim_required" ]; then
+      log "Keep this link out of recordings and shared screenshots."
+    fi
+    log "You can close this terminal. GroundControl keeps running on the server."
+  elif [ -n "$DIRECT_URL" ]; then
+    log "Open GroundControl: $DIRECT_URL${CLAIM_PATH:-/login}"
+    log "If the link doesn't open, allow TCP $DIRECT_PORT from your IP in the server firewall and retry the link or rerun this command."
+    log "HTTP is not encrypted. Use HTTPS for public sign-in. No firewall rules were changed."
   elif [ -n "$PUBLIC_URL" ]; then
     log "Open: $OWNER_BASE${CLAIM_PATH:-/login}"
     [ "$ACCESS_MODE" != "quick_tunnel" ] || log "This temporary HTTPS address can change. Configure a permanent domain in onboarding before relying on it for agents or bookmarks."
     log "You can close this SSH session. GroundControl continues running on the server."
+  elif [ "$ACCESS_MODE" = "unchanged" ]; then
+    if [ "$STAGE" = claim_required ]; then
+      log "No browser address was verified for this unclaimed instance."
+      print_forwarded_access_help
+      log "On a regular VPS, rerun without --upgrade to set up the server IP link."
+    else
+      log "No browser address was verified. If you already have a working dashboard address, keep using it."
+    fi
   else
-    [ "$ACCESS_MODE" != "unchanged" ] || log "Existing publishing settings were preserved; public access was not checked by this upgrade."
     log "Private access: http://127.0.0.1:$HOST_PORT${CLAIM_PATH:-/login}"
     log "From another computer use: ssh -N -L $HOST_PORT:127.0.0.1:$HOST_PORT <user>@<server>"
   fi
@@ -404,20 +628,55 @@ if [ "$EXISTING_HEALTHY" -eq 1 ]; then
 fi
 
 if [ -f "$INSTALL_DIR/.env" ]; then
-  SAVED_DIRECT_IP="$(sed -n 's/^GC_INSTALLER_TRUSTED_IP=//p' "$INSTALL_DIR/.env")"
-  if [ -n "$SAVED_DIRECT_IP" ]; then
-    is_trusted_direct_ip "$SAVED_DIRECT_IP" || fail "Saved direct listener address is invalid; existing settings were preserved"
-    DIRECT_IP="$SAVED_DIRECT_IP"
+  DIRECT_IP="$(sed -n 's/^GC_INSTALLER_HTTP_IP=//p' "$INSTALL_DIR/.env")"
+  DIRECT_ADDRESS="$(sed -n 's/^GC_INSTALLER_HTTP_ADDRESS=//p' "$INSTALL_DIR/.env")"
+  if [ -n "$DIRECT_IP" ] || [ -n "$DIRECT_ADDRESS" ]; then
+    { is_trusted_direct_ip "$DIRECT_IP" || is_public_ipv4 "$DIRECT_IP"; } &&
+    { is_trusted_direct_ip "$DIRECT_ADDRESS" || is_public_ipv4 "$DIRECT_ADDRESS"; } ||
+      fail "Saved HTTP listener address is invalid; existing settings were preserved"
+  else
+    DIRECT_IP="$(sed -n 's/^GC_INSTALLER_TRUSTED_IP=//p' "$INSTALL_DIR/.env")"
+    if [ -n "$DIRECT_IP" ]; then
+      is_trusted_direct_ip "$DIRECT_IP" || fail "Saved direct listener address is invalid; existing settings were preserved"
+      DIRECT_ADDRESS="$DIRECT_IP"
+      DIRECT_PORT="$HOST_PORT"
+      LEGACY_DIRECT=1
+    fi
   fi
 fi
-# A rerun never adds a listener to an existing installation. A saved
-# listener stays part of that installation across guarded upgrades.
-if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] &&
+# Prefer the host's managed HTTPS route when the trusted host helper is
+# available. An internal SSH peer alone does not make a browser route.
+if [ "$ACCESS" = auto ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
+  if [ -n "$DASHBOARD_URL" ]; then
+    HOST_PUBLISHER="forwarded"
+  elif [ -f "$INSTALL_DIR/.instabox-dashboard-link" ] ||
+     { [ "$UPGRADE" -eq 0 ] && [ -z "$DIRECT_IP" ] && command -v instabox-port >/dev/null 2>&1; }; then
+    HOST_PUBLISHER="instabox"
+  fi
+fi
+# Fresh installs add the listener here; supported existing installs reconcile it separately.
+if [ "$EXISTING" -eq 0 ] && [ ! -f "$INSTALL_DIR/.env" ] && [ "$ACCESS" = "auto" ] && [ -z "$HOST_PUBLISHER" ] &&
    [ "$UPGRADE" -eq 0 ] && [ "$PREVIEW" -eq 0 ] && [ "$UNINSTALL" -eq 0 ]; then
-  DIRECT_IP="$(detect_trusted_direct_ip)"
+  detect_box_http
+  # A busy port is fixable. Do not persist a loopback-only install that
+  # would prevent the same command from picking up the freed port.
+  [ "$DIRECT_PROBLEM" != port_busy ] || fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
+  if [ -z "$DIRECT_IP" ] && { [ "$JSON_MODE" -eq 0 ] || [ -n "${GC_INSTALLER_SSH_ADDRESS:-}" ]; }; then
+    if [ "$DIRECT_PROBLEM" = ip_missing ]; then
+      log "Cannot detect this server’s IPv4: the ip command is missing. On a VPS, install iproute2 and rerun."
+    else
+      log "Direct access needs a reachable server IPv4 and TCP $DIRECT_PORT allowed from trusted clients."
+    fi
+    print_forwarded_access_help
+    fail "No reachable server IPv4 was detected."
+  fi
 fi
 if [ -n "$DIRECT_IP" ]; then
-  DIRECT_BIND_LINE="      - \"$DIRECT_IP:\${HOST_PORT:-$HOST_PORT}:3000\""
+  if [ "$LEGACY_DIRECT" -eq 1 ]; then
+    DIRECT_BIND_LINE="      - \"$DIRECT_IP:\${HOST_PORT:-$HOST_PORT}:3000\""
+  else
+    DIRECT_BIND_LINE="      - \"$DIRECT_IP:$DIRECT_PORT:3000\""
+  fi
 fi
 
 TARGET_REF="$IMAGE_REPO:$VERSION"
@@ -479,8 +738,107 @@ fi
 
 if [ "$UPGRADE" -eq 1 ]; then assert_canonical_compose_inputs; fi
 
+# Docker cannot add a publish mapping in place. Recreate only the canonical
+# service, with its current image and existing volume, and roll back on failure.
+repair_existing_dashboard_bind() (
+  set -euo pipefail
+  local project config_files hash current_ports app_settings baseline expected tmp current_image
+  [ "$ACCESS" = auto ] && [ -z "$DIRECT_IP" ] && [ -z "$HOST_PUBLISHER" ] || exit 2
+  [ "$JSON_MODE" -eq 0 ] || [ -n "${GC_INSTALLER_SSH_ADDRESS:-}" ] || exit 2
+  [ -f "$INSTALL_DIR/.env" ] && [ -f "$INSTALL_DIR/docker-compose.yml" ] || exit 2
+  [ ! -L "$INSTALL_DIR/.env" ] && [ ! -L "$INSTALL_DIR/docker-compose.yml" ] || exit 2
+  cd "$INSTALL_DIR"
+  command -v flock >/dev/null 2>&1 || fail "Cannot safely repair the dashboard binding: install flock (util-linux) and retry."
+  exec 9>.dashboard-bind.lock
+  flock -n 9 || fail "Another dashboard binding repair is running. Retry after it finishes."
+  current_ports="$(docker port groundcontrol-web 3000/tcp)" || exit 2
+  [ "$current_ports" = "127.0.0.1:$HOST_PORT" ] || exit 2
+  app_settings="$(read_dashboard_access_preference)" || exit 2
+  if [ "$app_settings" != unset ]; then
+    log "Existing access settings were preserved. No dashboard listener was added."
+    exit 2
+  fi
+  detect_box_http
+  if [ "$DIRECT_PROBLEM" = port_busy ]; then
+    fail "TCP 8000 is already in use on this server. Free that port and rerun the same install command."
+  fi
+  if [ "$DIRECT_PROBLEM" = ip_missing ]; then
+    fail "Cannot detect this server’s IPv4: the ip command is missing. Install iproute2, then rerun the same install command. Existing access was preserved."
+  fi
+  [ -n "$DIRECT_IP" ] || exit 2
+
+  assert_canonical_compose_inputs
+  project="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' groundcontrol-web)"
+  config_files="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project.config_files"}}' groundcontrol-web)"
+  hash="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' groundcontrol-web)"
+  [ -n "$project" ] && [ -n "$hash" ] && [ "$config_files" = "$(pwd -P)/docker-compose.yml" ] &&
+    [ -n "$DB_MOUNT" ] && [ -n "$CURRENT_ID" ] || fail "Cannot safely identify this install’s Compose project or database. Existing access was preserved."
+  baseline="$(curl -q --noproxy '*' -fsS --max-time 5 "http://127.0.0.1:$HOST_PORT/api/auth/claim")" ||
+    fail "Cannot verify the existing dashboard. Existing access was preserved."
+  expected="$(json_string_field "$baseline" instanceId)"
+  [ -n "$expected" ] || fail "Cannot verify the existing dashboard identity. Existing access was preserved."
+  current_image="$($COMPOSE -p "$project" -f docker-compose.yml config --images web)" ||
+    fail "Cannot validate the existing Compose service. Existing access was preserved."
+  [ "$(docker image inspect "$current_image" --format '{{.Id}}')" = "$CURRENT_ID" ] &&
+    [ "$($COMPOSE -p "$project" -f docker-compose.yml config --hash web)" = "web $hash" ] ||
+    fail "The Compose configuration or image differs from the running install. Existing access was preserved."
+  [ "$(grep -c '^      - "127\.0\.0\.1:\${HOST_PORT:-[0-9]*}:3000"$' docker-compose.yml)" = 1 ] ||
+    fail "The Compose port mapping isn’t installer-managed. Existing access was preserved."
+
+  tmp="$(mktemp -d .dashboard-bind.XXXXXX)"
+  chmod 700 "$tmp"
+  cp -p .env "$tmp/env.original"
+  cp -p docker-compose.yml "$tmp/compose.original"
+  (umask 077
+   awk -v binding="      - \"$DIRECT_IP:$DIRECT_PORT:3000\"" '
+     {print}
+     /^      - "127[.]0[.]0[.]1:\${HOST_PORT:-[0-9]*}:3000"$/ {print binding}
+   ' docker-compose.yml > "$tmp/compose.new"
+   sed '/^GC_INSTALLER_HTTP_IP=/d; /^GC_INSTALLER_HTTP_ADDRESS=/d' .env > "$tmp/env.new"
+   printf '\nGC_INSTALLER_HTTP_IP=%s\nGC_INSTALLER_HTTP_ADDRESS=%s\n' "$DIRECT_IP" "$DIRECT_ADDRESS" >> "$tmp/env.new")
+  # Validate the candidate before touching the live configuration.
+  if ! $COMPOSE -p "$project" --env-file "$tmp/env.new" -f "$tmp/compose.new" --project-directory "$(pwd -P)" config --quiet; then
+    rm -rf -- "$tmp"
+    fail "The new dashboard binding did not validate. Existing access was preserved."
+  fi
+  log "[install] adding TCP 8000 to the existing dashboard; service will restart briefly"
+  if mv -- "$tmp/compose.new" docker-compose.yml &&
+    mv -- "$tmp/env.new" .env &&
+    $COMPOSE -p "$project" -f docker-compose.yml up -d --no-deps --no-build --pull never web >/dev/null &&
+    wait_healthy 36 "$CURRENT_ID" &&
+    [ "$(database_mount)" = "$DB_MOUNT" ] &&
+    docker port groundcontrol-web 3000/tcp | grep -Fx -- "$DIRECT_IP:$DIRECT_PORT" >/dev/null &&
+    baseline="$(curl -q --noproxy '*' -fsS --max-time 5 "http://$DIRECT_IP:$DIRECT_PORT/api/auth/claim")" &&
+    [ "$(json_string_field "$baseline" instanceId)" = "$expected" ]; then
+    rm -rf -- "$tmp"
+    exit 0
+  fi
+
+  mv -- "$tmp/compose.original" docker-compose.yml
+  mv -- "$tmp/env.original" .env
+  if $COMPOSE -p "$project" -f docker-compose.yml up -d --no-deps --no-build --pull never web >/dev/null &&
+    wait_healthy 36 "$CURRENT_ID" && [ "$(database_mount)" = "$DB_MOUNT" ]; then
+    rm -rf -- "$tmp"
+    fail "TCP 8000 could not be enabled. The original dashboard binding was restored."
+  fi
+  fail "TCP 8000 could not be enabled. Original files were restored, but the dashboard recovery could not be verified."
+)
+
 if [ "$EXISTING_HEALTHY" -eq 1 ] && [ "$UPGRADE" -eq 0 ]; then
-  log "[install] healthy GroundControl already exists; leaving image and Compose unchanged"
+  # Run the repair in its own shell, with errexit active inside it even when
+  # the parent collects its status.
+  set +e
+  repair_existing_dashboard_bind
+  repair_status=$?
+  set -e
+  case "$repair_status" in
+    0)
+      DIRECT_IP="$(sed -n 's/^GC_INSTALLER_HTTP_IP=//p' "$INSTALL_DIR/.env")"
+      DIRECT_ADDRESS="$(sed -n 's/^GC_INSTALLER_HTTP_ADDRESS=//p' "$INSTALL_DIR/.env")"
+      ACCESS_CHANGED=true ;;
+    2) log "[install] healthy GroundControl already exists; leaving image and Compose unchanged" ;;
+    *) exit "$repair_status" ;;
+  esac
   CLAIM_JSON="$(docker exec groundcontrol-web node /app/scripts/create-install-claim.cjs --ttl-minutes "$CLAIM_TTL_MINUTES" 2>/dev/null)" || {
     fail "Existing GroundControl predates the claim installer. Re-run with --upgrade to install the current claim-capable image."
   }
@@ -493,7 +851,7 @@ if [ "$EXISTING_HEALTHY" -eq 1 ] && [ "$UPGRADE" -eq 0 ]; then
 
   if [ "$STAGE" = "already_claimed" ]; then
     if [ "$JSON_MODE" -eq 1 ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":%s}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":%s}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$ACCESS_CHANGED"
     else
       log "GroundControl is already claimed and healthy."
@@ -506,8 +864,8 @@ if [ "$EXISTING_HEALTHY" -eq 1 ] && [ "$UPGRADE" -eq 0 ]; then
   if [ "$STAGE" = "claim_required" ] && [ -n "$CLAIM_TOKEN" ]; then
     CLAIM_PATH="/claim#token=$CLAIM_TOKEN"
     if [ "$JSON_MODE" -eq 1 ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":%s}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
-        "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "$OWNER_BASE")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$ACCESS_CHANGED"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":%s}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+        "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "${BROWSER_LINK:-$OWNER_BASE$CLAIM_PATH}")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$ACCESS_CHANGED"
     else
       log "GroundControl is healthy but unclaimed."
       owner_access_guidance
@@ -573,7 +931,9 @@ if [ ! -f "$INSTALL_DIR/.env" ]; then
 JWT_SECRET=$JWT_SECRET
 GROUNDCONTROL_SECRET=$GC_SECRET
 HOST_PORT=$HOST_PORT
-GC_INSTALLER_TRUSTED_IP=${DIRECT_IP:-}
+GC_INSTALLER_HTTP_IP=${DIRECT_IP:-}
+GC_INSTALLER_HTTP_ADDRESS=${DIRECT_ADDRESS:-}
+GC_INSTALLER_ACCESS=${ACCESS:-auto}
 EOF
   )
   chmod 600 "$INSTALL_DIR/.env"
@@ -588,9 +948,6 @@ else
   fi
   if ! grep -q '^HOST_PORT=' "$INSTALL_DIR/.env"; then
     printf 'HOST_PORT=%s\n' "$HOST_PORT" >> "$INSTALL_DIR/.env"
-  fi
-  if [ -n "${DIRECT_IP:-}" ] && ! grep -q '^GC_INSTALLER_TRUSTED_IP=' "$INSTALL_DIR/.env"; then
-    printf 'GC_INSTALLER_TRUSTED_IP=%s\n' "$DIRECT_IP" >> "$INSTALL_DIR/.env"
   fi
 fi
 unset GC_SECRET
@@ -706,9 +1063,9 @@ prepare_owner_access
 if [ "$STAGE" = "already_claimed" ]; then
   if [ "$JSON_MODE" -eq 1 ]; then
     if [ -n "$BACKUP_DIR" ]; then
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"upgrade_complete","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","previousImage":"%s","image":"%s","backup":"%s","checks":{"container":"ready","health":"ready","storageBackup":"ready"},"changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$CURRENT_EFFECTIVE")" "$(json_escape "$RESOLVED_IMAGE")" "$(json_escape "$BACKUP_DIR")"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"upgrade_complete","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","previousImage":"%s","image":"%s","backup":"%s","checks":{"container":"ready","health":"ready","storageBackup":"ready"},"changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$CURRENT_EFFECTIVE")" "$(json_escape "$RESOLVED_IMAGE")" "$(json_escape "$BACKUP_DIR")"
     else
-      printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
+      printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"already_claimed","instanceId":"%s","hostPort":%s,"localUrl":"http://127.0.0.1:%s","image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")"         "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
     fi
   else
     log ""
@@ -720,7 +1077,6 @@ if [ "$STAGE" = "already_claimed" ]; then
     else
       log "GroundControl is already claimed and healthy."
       log "Instance: $INSTANCE_ID"
-      log "Local endpoint: http://127.0.0.1:$HOST_PORT"
     fi
   fi
   [ "$JSON_MODE" -eq 1 ] || owner_access_guidance
@@ -735,8 +1091,8 @@ CLAIM_PATH="/claim#token=$CLAIM_TOKEN"
 LOCAL_CLAIM_URL="http://127.0.0.1:$HOST_PORT$CLAIM_PATH"
 
 if [ "$JSON_MODE" -eq 1 ]; then
-  printf '{"publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":true}\n' "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
-    "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "$OWNER_BASE")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
+  printf '{"browserLink":"%s","publicUrl":"%s","directUrl":"%s","accessMode":"%s","accessStatus":"%s","product":"groundcontrol","stage":"claim_required","instanceId":"%s","localUrl":"http://127.0.0.1:%s","claimUrl":"%s","claimPath":"%s","claimToken":"%s","expiresAt":"%s","hostPort":%s,"image":"%s","checks":{"docker":"ready","container":"ready","health":"ready"},"next":"human_claim","changed":true}\n' "$(json_escape "$BROWSER_LINK")" "$(json_escape "$PUBLIC_URL")" "$(json_escape "$DIRECT_URL")" "$(json_escape "$ACCESS_MODE")" "$(json_escape "$ACCESS_STATUS")" \
+    "$(json_escape "$INSTANCE_ID")" "$HOST_PORT" "$(json_escape "${BROWSER_LINK:-$OWNER_BASE$CLAIM_PATH}")" "$(json_escape "$CLAIM_PATH")" "$(json_escape "$CLAIM_TOKEN")" "$(json_escape "$EXPIRES_AT")" "$HOST_PORT" "$(json_escape "$RESOLVED_IMAGE")"
 else
   log ""
   log "GroundControl is installed and waiting for its owner."

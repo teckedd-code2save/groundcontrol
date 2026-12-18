@@ -27,7 +27,7 @@ it("offers both sources and reviews a private GitHub project before creation", a
   const input = document.querySelector('[role="dialog"] input') as HTMLInputElement;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Customer Portal"); input.dispatchEvent(new Event("input", { bubbles: true })); });
   await click("Add project");
-  expect(posts).toEqual([{ repositoryUrl: repository.url, name: "Customer Portal", description: repository.description }]); expect(added).toHaveBeenCalledWith("Customer Portal", { id: 7, name: "Customer Portal", slug: "portal" }); expect(close).toHaveBeenCalled();
+  expect(posts).toEqual([{ repositoryUrl: repository.url, name: "Customer Portal", description: repository.description }]); expect(added).toHaveBeenCalledWith("Customer Portal", { id: 7, name: "Customer Portal", slug: "portal", repositoryUrl: repository.url }); expect(close).toHaveBeenCalled();
 });
 it("can recover a failed GitHub list and return to choosing a source without a write", async () => {
   failList = true; await render(); await click("Import from GitHub"); expect(document.querySelector('[role="alert"]')?.textContent).toContain("temporarily unavailable");
@@ -71,7 +71,42 @@ it("reopens the same picker after GitHub creates the app and refreshes repositor
   expect(document.body.textContent).toContain("Import from GitHub");
   expect(document.querySelector('a[href="https://github.com/apps/demo-app/installations/new"]')).not.toBeNull();
   expect(document.body.textContent).not.toContain("Disconnect");
-  await click("Refresh repository list");
+  expect(document.querySelectorAll('[role="dialog"] .gc-button-primary')).toHaveLength(1);
+  expect(document.body.textContent).not.toContain("Change source");
+  await click("Check repository access");
   expect(document.body.textContent).toContain("team/portal");
   expect(added).not.toHaveBeenCalled();
+});
+
+it("checks for repositories when the user returns from GitHub", async () => {
+  const sync = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url === "/api/github/app") return Response.json({ app: { slug: "demo-app" }, requirements: {}, installations: [], publicUrl: "https://gc.example.test" });
+    if (url === "/api/github/registry") return Response.json({});
+    if (url === "/api/github/app/sync") { sync(); return Response.json({}); }
+    return Response.json(sync.mock.calls.length ? { access: "github_app", repositories: [repository] } : { access: "public", repositories: [] });
+  }));
+  await act(async () => root.render(<AddProjectFlow openGitHubSetup onClose={close} onAdded={added} />));
+  const link = document.querySelector<HTMLAnchorElement>('a[href="https://github.com/apps/demo-app/installations/new"]')!;
+  await act(async () => {
+    link.addEventListener("click", (event) => event.preventDefault(), { once: true });
+    link.click();
+    window.dispatchEvent(new Event("focus"));
+    window.dispatchEvent(new Event("focus"));
+  });
+  expect(sync).toHaveBeenCalledOnce();
+  expect(document.body.textContent).toContain("team/portal");
+});
+
+it("hands the selected repository off to deployment setup without launching it", async () => {
+  await act(async () => root.render(<AddProjectFlow deploy hostId={3} onClose={close} onAdded={added} />));
+  expect(document.body.textContent).toContain("New deployment");
+  expect(document.body.textContent).not.toContain("Start without source code");
+  await click("Import from GitHub");
+  await click("team/portal");
+  expect(document.body.textContent).not.toContain("Purpose");
+  expect(posts).toEqual([]);
+  await click("Configure deployment");
+  expect(posts).toHaveLength(1);
+  expect(added).toHaveBeenCalledWith("Customer Portal", expect.objectContaining({ id: 7, repositoryUrl: repository.url }));
 });

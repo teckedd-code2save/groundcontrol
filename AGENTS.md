@@ -50,17 +50,18 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 ## Distribution and instance publishing
 
-- The canonical `scripts/install` runs **on the authorized GroundControl host** and binds the web container to `127.0.0.1` only.
+- The canonical `scripts/install` runs **on the authorized GroundControl host** and keeps port 3003 on `127.0.0.1`. A fresh default server install can also bind the dashboard to a specific server IPv4 on TCP 8000. Never add a wildcard bind or silently open firewall rules. Document that HTTP is for trusted networks only; users should restrict TCP 8000 at the provider firewall or with Docker-aware rules. A default rerun may repair an installer-managed localhost-only bind when no access preference is saved. It must preserve the current image and persistent database, and restore the previous binding on failure. Explicit private installs and configured domains or tunnels must not gain a new listener.
 - `docker-entrypoint.sh` / `ensure-local-vps.cjs` automatically enroll that host as the first active local VPS target. Fresh canonical installs must not ask the operator to SSH back into the same machine.
 - Fresh installs are unclaimed. The human claim is the ownership boundary. The host-admin installer may create a temporary HTTPS bootstrap tunnel before claim, but only through its host-local helper with same-instance verification; it must not add an unauthenticated publishing API. Owner tokens stay in URL fragments and must not appear in provider logs. All browser publishing changes require authentication after claim. Preserve explicit private-only setup.
 - The management plane must not be published by opening port 3003 globally.
 - Supported publish modes are:
+  - server IPv4 and TCP 8000 over HTTP for trusted initial management,
   - direct domain + Caddy after DNS resolves to the host,
   - named Cloudflare Tunnel + DNS for a private origin,
   - temporary outbound quick tunnel for bootstrap/no-domain use,
   - private/local-only.
 - Temporary `trycloudflare.com` URLs are explicitly non-durable and must never be presented as permanent instance identity.
-- Public management URLs must use HTTPS and become the OAuth/MCP base for that instance.
+- Public management URLs used for OAuth/MCP must use HTTPS. The server-IP HTTP handoff is not an OAuth/MCP base.
 - `src/lib/instance-publish.ts` owns publishing mechanics and post-install verification. Keep onboarding thin.
 - Post-install verification covers container health, persistent DB volume, host execution, PTY relay, MCP discovery, OAuth metadata, consumed claim state, and public HTTPS when configured.
 - Cloudflare/tunnel credentials are secrets and must be encrypted at rest. Never return them to the browser after save.

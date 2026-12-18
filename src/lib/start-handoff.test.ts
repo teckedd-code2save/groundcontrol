@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
 
-function run(result: object, args: string[] = [], installerFails = false, probeId = 'gc-instance') {
+function run(result: object, args: string[] = [], installerFails = false, probeId = 'gc-instance', target = 'test@server') {
   const dir = mkdtempSync(join(tmpdir(), "gc-handoff-test-"));
   const log = join(dir, "calls");
   const fixture = join(dir, "result");
@@ -22,7 +22,7 @@ printf '%s\\n' "curl $*" >> "$CALLS"
 printf '{"instanceId":"%s"}' "$PROBE_ID"
 `, { mode: 0o755 });
   try {
-    const child = spawnSync("bash", ["scripts/start", "--remote", "test@server", ...args], {
+    const child = spawnSync("bash", ["scripts/start", "--remote", target, ...args], {
       cwd: process.cwd(), encoding: "utf8", timeout: 5000,
       env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, CALLS: log, RESULT_FILE: fixture, PROBE_ID: probeId, FAIL_INSTALL: installerFails ? "1" : "0" },
     });
@@ -64,11 +64,12 @@ describe("remote installer HTTPS handoff", () => {
     expect(r.calls).toContain("'main' '1'");
     expect(r.calls).toContain("-O exit");
   });
-  it("honors saved private-only mode on a default rerun", () => {
+  it("tells the operator how to retry without showing a localhost link", () => {
     const r = run({ ...fresh, stage: "already_claimed", publicUrl: "", accessMode: "private" });
-    expect(r.stdout).toContain("Opening GroundControl over a private SSH connection");
-    expect(r.stdout).toContain("http://127.0.0.1:3003/login");
-    expect(r.calls).toContain("-O forward");
+    expect(r.status).toBe(1);
+    expect(r.stderr).toContain("Allow TCP 8000 from your IP");
+    expect(r.stdout).not.toContain("127.0.0.1");
+    expect(r.calls).not.toContain("-O forward");
   });
   it("does not hand off a misleading link after installer failure", () => {
     const r = run(fresh, [], true);
@@ -79,14 +80,24 @@ describe("remote installer HTTPS handoff", () => {
 });
 
 it("uses a verified direct address without opening an SSH forward", () => {
-  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:3003" });
+  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:8000" });
   expect(r.status).toBe(0);
-  expect(r.stdout).toContain("http://192.168.12.20:3003/claim#token=gc_claim_test_only");
+  expect(r.stdout).toContain("http://192.168.12.20:8000/claim#token=gc_claim_test_only");
   expect(r.calls).not.toContain("-O forward");
 });
-it("keeps the claim on SSH if the direct IP responds as another instance", () => {
-  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:3003" }, [], false, "other");
-  expect(r.stdout).not.toContain("http://192.168.12.20:3003/claim#");
-  expect(r.calls).toContain("-O forward");
-  expect(r.stdout).toContain("http://127.0.0.1:3003/claim#");
+it("withholds the setup link when the direct IP reaches a different instance", () => {
+  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://192.168.12.20:8000" }, [], false, "other");
+  expect(r.status).toBe(1);
+  expect(r.stdout).not.toContain("/claim#");
+  expect(r.calls).not.toContain("-O forward");
+  expect(r.stderr).toContain("rerun the same command");
+});
+
+it("passes the numeric SSH destination and hands off the box IP without forcing HTTPS", () => {
+  const r = run({ ...fresh, instanceId: "gc-instance", publicUrl: "", accessMode: "direct", directUrl: "http://8.8.4.4:8000" }, [], false, "gc-instance", "test@8.8.4.4");
+  expect(r.status).toBe(0);
+  expect(r.calls).toContain("'main' '0' '8.8.4.4'");
+  expect(r.stdout).toContain("http://8.8.4.4:8000/claim#");
+  expect(r.stdout).toContain("HTTP is not encrypted");
+  expect(r.calls).not.toContain("-O forward");
 });

@@ -74,13 +74,12 @@ test('default remote setup hands off verified HTTPS and exits without forwarding
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
 });
 
-test('saved private choice uses SSH forwarding instead of requiring HTTPS',()=>{
+test('default remote install without access reports the port and prints no link',()=>{
   const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'already_claimed',hostPort:4731,accessMode:'private',publicUrl:''})});
-  // Mock SSH deliberately closes after the link is handed off.
-  assert.match(r.stderr,/server connection closed/);
-  assert.match(r.stdout,/Opening GroundControl over a private SSH connection/);
-  assert.match(r.stdout,/http:\/\/127\.0\.0\.1:3003\/login/);
-  assert.ok(r.commands.some(c=>c.args.includes('forward')));
+  assert.equal(r.status,1);
+  assert.match(r.stderr,/Allow TCP 8000 from your IP/);
+  assert.doesNotMatch(r.stdout,/127\.0\.0\.1/);
+  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
 });
 
 test('remote setup uses the reported server port and falls back when a local port is occupied',()=>{
@@ -90,7 +89,7 @@ test('remote setup uses the reported server port and falls back when a local por
   assert.ok(r.commands.some(c=>c.args.includes('127.0.0.1:3004:127.0.0.1:4731')));
   assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes('exit')));
   assert.match(r.remoteScript,/sha256sum -c install.sha256/);
-  assert.ok(r.commands.some(c=>c.args.includes("sh -s -- 'latest' 'main' '1'")));
+  assert.ok(r.commands.some(c=>c.args.includes("sh -s -- 'latest' 'main' '1' 'production-alias'")));
   assert.ok(!r.commands.some(c=>c.args.some(a=>a.includes('StrictHostKeyChecking=no'))));
 });
 
@@ -180,11 +179,19 @@ test('installer next steps preserve machine-readable stdout in JSON mode',()=>{
   const source=readFileSync(join(__dirname,'install'),'utf8');
   const log=source.match(/^log\(\) \{[\s\S]*?^\}/m)[0];
   const guidance=source.match(/^finish_setup_guidance\(\) \{[\s\S]*?^\}/m)[0];
-  const r=spawnSync('bash',['-c',`JSON_MODE=1\n${log}\n${guidance}\nfinish_setup_guidance\nprintf '{"stage":"claim_required"}\\n'`],{encoding:'utf8'});
-  assert.equal(r.status,0,r.stderr);
-  assert.deepEqual(JSON.parse(r.stdout),{stage:'claim_required'});
-  assert.match(r.stderr,/finish the server scan/);
-  assert.match(r.stderr,/Deploy your first app/);
+  for (const [mode,status,expectsDeploymentGuide] of [
+    ['direct','ready',true],
+    ['private','private',true],
+    ['forwarded','unverified',false],
+    ['','',false],
+  ]) {
+    const r=spawnSync('bash',['-c',`JSON_MODE=1\nACCESS_MODE=${mode}\nACCESS_STATUS=${status}\n${log}\n${guidance}\nfinish_setup_guidance\nprintf '{"stage":"claim_required"}\\n'`],{encoding:'utf8'});
+    assert.equal(r.status,0,r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout),{stage:'claim_required'});
+    if(expectsDeploymentGuide) assert.match(r.stderr,/Deploy your first app/);
+    else assert.doesNotMatch(r.stderr,/Deploy your first app/);
+    assert.doesNotMatch(r.stderr,/finish the server scan/);
+  }
   assert.match(source,/Install the Docker Compose plugin.*verify docker compose version/);
   assert.equal((source.match(/^ +finish_setup_guidance$|^finish_setup_guidance$/gm)||[]).length,4);
 });
@@ -192,7 +199,7 @@ test('installer next steps preserve machine-readable stdout in JSON mode',()=>{
 
 test('remote installer defaults to main independently of image version',()=>{
   const r=run(['--remote','test-server','--version','candidate']);
-  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes("sh -s -- 'candidate' 'main' '0'")));
+  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes("sh -s -- 'candidate' 'main' '0' 'test-server'")));
   assert.match(r.remoteScript,/groundcontrol\/\$2\/scripts/);
   assert.match(r.remoteScript,/fetch "\$base\/install"/);
   assert.match(r.remoteScript,/fetch "\$base\/install.sha256"/);
@@ -203,7 +210,7 @@ test('candidate launcher pins installer source and checksum to immutable commit'
   const sha='8443d4e02a38898175dd0c38cd1e1975af3640c5';
   const r=run(['--remote','test-server','--version','8443d4e','--installer-ref',sha]);
   assert.match(r.stdout,/GroundControl is reachable/);
-  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes(`sh -s -- '8443d4e' '${sha}' '0'`)));
+  assert.ok(r.commands.some(c=>c.name==='ssh'&&c.args.includes(`sh -s -- '8443d4e' '${sha}' '0' 'test-server'`)));
 });
 
 test('invalid installer refs and local use are rejected before connection or launch',()=>{
@@ -246,4 +253,12 @@ test('explicit SSH key path is passed as one argument without changing SSH setti
     const failed=run(['--remote','saved-alias'],{GC_TEST_SSH_FAIL:'1'});
     assert.match(failed.stderr,/enter its path.*-i \/path\/to\/key/);
   } finally {rmSync(dir,{recursive:true,force:true});}
+});
+
+test('default remote setup prints the single private InstaBox handoff without SSH forwarding',()=>{
+  const browserLink='https://3003-testbox.ports.example/claim?_token=ibp_fixture#token=gc_claim_test_token';
+  const r=run(['--remote','test-server'],{GC_TEST_RESULT:JSON.stringify({stage:'claim_required',hostPort:3003,accessMode:'instabox_private',browserLink,claimToken:'gc_claim_test_token'})});
+  assert.equal(r.status,0,r.stderr);
+  assert.ok(r.stdout.includes(browserLink));
+  assert.ok(!r.commands.some(c=>c.args.includes('forward')));
 });

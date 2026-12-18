@@ -20,9 +20,13 @@ If you are already signed in as root, use `bash` instead of `sudo bash`.
 2. Open the printed setup link and create your admin account. Keep the one-time link out of recordings and shared logs.
 3. Finish the server scan and choose **Deploy your first app**. No AI account is needed.
 
-Setup uses a trusted LAN or VPN address if it can confirm one. Otherwise, use the printed private SSH forwarding instructions. Neither path needs a domain or public tunnel. [Add a domain with HTTPS](docs/start-from-your-computer.md#moving-to-a-permanent-address) later. If you do not have a trusted network, use [SSH-only access or temporary HTTPS](docs/start-from-your-computer.md#private-only-access-and-recovery). App addresses are configured separately.
+On a fresh VPS, open `http://<server-ip>:8000`. The address stays the same while the server keeps its IP. No domain or tunnel is needed. On InstaBox, the installer uses the host’s private HTTPS port publisher when available. If the link is blocked, allow TCP 8000 from your IP and rerun the same installer command. [Add HTTPS and a domain later](docs/start-from-your-computer.md#moving-to-a-permanent-address).
 
-**Firewall:** Keep SSH reachable from your computer (normally TCP 22). Temporary tunnel setup needs outbound connectivity, not an inbound web port. For a direct public site through Caddy, allow TCP 80 and 443 at the cloud and server firewalls when you configure that site. Do not expose port 3003 to the public internet; restrict it to the trusted network for direct setup. Do not publish database ports or internal Compose services.
+**Firewall:** Restrict TCP 8000 to your trusted IPs or private network before use. HTTP does not encrypt sign-in or session traffic. Use HTTPS for public access and integrations. GroundControl does not change the firewall or expose port 3003.
+
+### On a proxy-only Linux sandbox
+
+Forward TCP **3003** in your provider's Ports panel, then give its HTTPS URL to the same installer with `--dashboard-url`. See [sandbox install and claim recovery](docs/start-from-your-computer.md#proxy-only-linux-sandboxes).
 
 ### From your computer
 
@@ -30,8 +34,8 @@ On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-co
 
 ## First deployment
 
-1. Choose **Deploy your first app** after onboarding, or open **Projects → Add project**. You can import your GitHub repository, choose a folder, or start without source code.
-2. Open the project and choose **Add deployment → Launch a new deployment**. Choose its environment, then follow the path for its host:
+1. Choose **Deploy your first app** after onboarding, or **Deployments → New deployment**. Pick a GitHub repository or a source folder, then continue to deployment setup. GroundControl saves the source under a project so you don’t have to create one first.
+2. From an existing project, choose **New deployment** to launch another environment. Review your configuration before anything starts.
 
    | Host | Launch path |
    | --- | --- |
@@ -43,13 +47,13 @@ On macOS, Linux, or Windows with WSL, use the [launcher](docs/start-from-your-co
 
 Local launches currently support one image with its default command and no extra environment configuration. Source builds, multiple services and custom configuration use Linux-server templates.
 
-**Already running an app?** Choose **Add deployment → Connect an existing deployment** instead. Select the discovered app and its environment; enrollment leaves its containers and files in place. Follow the [existing-deployment walkthrough](docs/projects-and-deployments.md#connect-an-existing-deployment).
+**Already running an app?** Choose **Link a running app** from its project, or **Find running apps** in Deployments. Select the discovered app and its environment; enrollment leaves its containers and files in place. Follow the [existing-deployment walkthrough](docs/projects-and-deployments.md#connect-an-existing-deployment).
 
 ## Connect an agent
 
 After enrolling a deployment, add `https://YOUR_GROUNDCONTROL_DOMAIN/mcp` to a compatible remote MCP client and complete OAuth consent. Use a stable HTTPS address that the client can reach. Choose the deployments and permissions to grant; enrollment alone does not authorize an agent.
 
-Agents can inspect state, logs and health, then use the operations supported by each deployment. New deployment creation still goes through **Projects → Add deployment**. See [agent access and runtime capabilities](docs/agent-native-access.md).
+Agents can inspect state, logs and health, then use the operations supported by each deployment. To deploy from the dashboard, use **Deployments → New deployment**. See [agent access and runtime capabilities](docs/agent-native-access.md).
 
 ## Operating GroundControl
 

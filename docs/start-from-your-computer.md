@@ -57,13 +57,13 @@ bash groundcontrol-start --remote production
 bash groundcontrol-start --remote ubuntu@YOUR_SERVER -i ~/.ssh/server_key -p 2222
 ```
 
-The launcher downloads and verifies the canonical installer on the server. It checks whether the server’s trusted network address reaches this instance from your computer. If it does, it prints that link and exits. Otherwise it opens a private SSH forward; leave Terminal open to keep that link available. Setup does not create a public tunnel by default.
+The launcher verifies `http://<server-ip>:8000` from your computer before handing it off. If reachable, it prints the address and exits. If not, it tells you to allow TCP 8000 from your IP and rerun the same command rather than showing a broken link. Keep Terminal open only if you explicitly choose private SSH access. The default flow creates no tunnel.
 
 Keep the setup link private. Its fragment contains the one-time owner claim; do not show it in recordings, screenshots or shared terminal logs. After choosing your account, use the sign-in URL without the claim fragment.
 
 **Temporary access: configure a permanent domain.** The HTTPS address is public, with account-protected management access. It is not a private network link. Its connector does not automatically restart after a server reboot; recreating it changes the URL and requires updating bookmarks and agent connections. [Quick tunnels](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/) have no uptime guarantee and do not support server-sent event streams. Finish permanent-domain setup using a named Cloudflare Tunnel or HTTPS proxy for ongoing use.
 
-Rerunning setup reuses a working published URL rather than rotating it. It preserves an existing permanent domain and any deliberately saved private-only configuration. If temporary access cannot be established, the installer leaves the healthy instance in place and tells you how to reconnect privately; it does not claim public access succeeded.
+Rerunning setup preserves configured domains and existing private-only installations. If temporary access cannot be established, the installer leaves the healthy instance in place and tells you how to reconnect privately; it does not claim public access succeeded.
 
 ### Moving to a permanent address
 
@@ -76,17 +76,32 @@ The implemented permanent options use a domain you control:
 
 Existing access is retained until replacement HTTPS, instance identity and OAuth/MCP discovery checks pass. Discovery is not a substitute for testing a real agent login and operation. Verify that yourself before treating the permanent route as production-ready.
 
-### Direct access on a LAN or VPN
+### Direct access by server IP
 
-On a fresh Linux server you can use a static IPv4 address already assigned to a trusted LAN or VPN interface. Limit access to that network at the host and cloud firewalls before installing. Docker port publishing can bypass rules that only apply to the host's input chain, so ensure the cloud firewall or Docker-aware rules enforce the restriction. Do not put the management port on the public internet or add a router port-forward.
+Before installing, restrict inbound TCP 8000 to your trusted IPs or private network at the provider firewall or with Docker-aware host rules. Docker port publishing can bypass rules that only apply to the host input chain. HTTP does not encrypt credentials or sessions. Use SSH on untrusted networks or [add a domain with HTTPS](#moving-to-a-permanent-address) for public access. Once HTTPS is working, close inbound TCP 8000.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install | sudo bash
 ```
 
-On a fresh install, a trusted address is the local address of an SSH connection from a private LAN or VPN peer, or the address of a detected Tailscale interface. If sudo clears the SSH connection details, use the desktop launcher or follow the printed SSH forwarding instructions instead. Setup does not guess from arbitrary interfaces, create a public tunnel or change firewall rules. The server address remains the same across restarts while its IP is unchanged. Rerunning setup never rebinds a loopback-only installation. To explicitly request temporary public HTTPS, run the on-server installer with `--access temporary`.
+On a fresh install, setup uses the server’s assigned IPv4 or a trusted LAN/VPN interface. For a NAT-backed VPS, give the SSH launcher the literal public IPv4; the provider must route TCP 8000 to that server. Setup does not guess the IP from outbound traffic or change firewall rules. If it cannot set up the IP listener, it shows what to fix without printing a localhost setup link. A host-side check does not prove your provider firewall allows traffic from your computer; the launcher checks that from your computer. A sandbox with no routable IP or TCP forwarding cannot supply a direct-IP link. Rerunning the default installer can add port 8000 to an older, installer-managed localhost-only setup with no saved access preference. It restarts only GroundControl, preserves its image and database, and restores the old binding if verification fails. Explicit private settings and configured domains or tunnels are left alone. On InstaBox, the default installer uses the installed `instabox-port` helper to publish the dashboard privately and return one verified HTTPS setup or sign-in link. Keep that link private. Other sandbox providers are not published automatically. Temporary HTTPS is opt-in with `--access temporary`.
 
-Use a [domain with HTTPS](#moving-to-a-permanent-address) for open-internet admin access, GitHub webhooks and remote MCP. The direct HTTP address is for initial login on the trusted network, not external integrations.
+### Proxy-only Linux sandboxes
+
+If your Linux sandbox gives you an HTTPS URL through port forwarding, use that URL instead of trying to reach its internal IP. **Use the same Linux installer.** There is no sandbox-specific build.
+
+1. In the provider's **Ports** panel, publish **TCP 3003**. This is the default GroundControl **host** port, not the container's port 3000 or a VPS's direct port 8000. On an existing installation with a custom port, check the host binding with `sudo docker port groundcontrol-web 3000/tcp` and forward the port shown beside `127.0.0.1`.
+2. Copy the provider's HTTPS **origin**: the scheme and hostname, without a path, token, or query. In Docker Cloud, you can also get it with `sbx --cloud port publish SANDBOX_NAME 3003` on your computer. See [Docker's cloud sandbox port guide](https://docs.docker.com/ai/sandboxes/cloud/usage/#expose-a-port).
+3. Inside the sandbox, replace the example origin and run:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/teckedd-code2save/groundcontrol/main/scripts/install \
+  | sudo bash -s -- --dashboard-url 'https://YOUR-FORWARDED-HOST'
+```
+
+If GroundControl is already healthy but says **No browser address was verified**, use the same command above **without** `--upgrade`. It reuses the running image and verifies the forwarded address against the local instance. Open the one-time claim link it prints, or sign in if you have already claimed the instance. Keep claim links out of screenshots and logs.
+
+The provider controls who can reach that address and how long it lasts. A Docker Cloud forwarded URL is public; treat it accordingly and remove the exposure when finished. If the provider's URL cannot be verified, confirm it forwards to this sandbox and the actual GroundControl host port. Opening TCP 8000 does not give a proxy-only sandbox a public IP.
 
 ### Private-only access and recovery
 

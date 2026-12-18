@@ -1,6 +1,9 @@
 "use client";
 
 import Link from "next/link";
+import { useRouter } from "next/navigation";
+import { AddProjectFlow } from "./AddProjectFlow";
+import { projectLaunchUrl } from "./AddProjectDeployment";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ExternalLink,
@@ -19,7 +22,6 @@ import {
   ContextMenuLabel,
 } from "@/components/ContextActionMenu";
 import { ModalSurface } from "@/components/ModalSurface";
-import { AddProjectFlow } from "./AddProjectFlow";
 import { Notice } from "@/components/ui";
 
 type Group = { id: number; name: string; slug: string; description: string };
@@ -76,6 +78,8 @@ async function readJson(response: Response) {
 }
 
 export function DeploymentWorkspace() {
+  const router = useRouter();
+  const [deployOpen, setDeployOpen] = useState(false);
   const [groups, setGroups] = useState<Group[]>([]);
   const [deployments, setDeployments] = useState<Enrolled[]>([]);
   const [candidates, setCandidates] = useState<Candidate[]>([]);
@@ -84,7 +88,6 @@ export function DeploymentWorkspace() {
   const [busy, setBusy] = useState<string | null>(null);
   const [message, setMessage] = useState<{ tone: "success" | "error" | "info"; text: string } | null>(null);
   const [linkTarget, setLinkTarget] = useState<LinkTarget | null>(null);
-  const [addFolderOpen, setAddFolderOpen] = useState(false);
   const [hiddenCount, setHiddenCount] = useState(0);
   const [localDesktop, setLocalDesktop] = useState(false);
   const [hostId, setHostId] = useState<number | null>(null);
@@ -221,13 +224,10 @@ export function DeploymentWorkspace() {
     <div className="space-y-8">
       <div className="flex flex-col gap-3 border-b border-border pb-5 md:flex-row md:items-end md:justify-between">
         <div>
-          <h2 className="text-xl font-semibold tracking-tight">Deployments</h2>
-          <p className="mt-1 max-w-2xl text-xs leading-relaxed text-muted">
-            Open a deployment to manage its environment, releases, source and endpoint.
-          </p>
+          <p className="max-w-2xl text-sm text-muted">Manage releases, configuration, and live endpoints.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-        <button type="button" onClick={() => setAddFolderOpen(true)} disabled={loading || !!busy} className="gc-button gc-button-primary"><Plus size={14} />Add project</button>
+        <button type="button" onClick={() => setDeployOpen(true)} disabled={loading} className="gc-button gc-button-primary"><Plus size={14} aria-hidden="true" />New deployment</button>
         <button
           type="button"
           onClick={() => load(true)}
@@ -235,10 +235,17 @@ export function DeploymentWorkspace() {
           className="gc-button gc-button-secondary"
         >
           <ScanLine size={14} aria-hidden="true" />
-          {loading ? "Scanning…" : "Refresh discovery"}
+          {loading ? "Scanning…" : "Find running apps"}
         </button>
         </div>
       </div>
+
+      {deployOpen && <AddProjectFlow deploy localDesktop={localDesktop} hostId={hostId}
+        onClose={() => setDeployOpen(false)} onAdded={async (name, project) => {
+          if (!project) { await load(); setMessage({ tone: "info", text: `${name} source saved. No deployment has started.` }); return; }
+          if (hostId && !localDesktop) router.push(projectLaunchUrl(project, hostId));
+          else router.push(`/projects/${project.slug}?start=deploy`);
+        }} />}
 
       {message && (
         <Notice tone={message.tone === "error" ? "danger" : message.tone}>
@@ -262,7 +269,7 @@ export function DeploymentWorkspace() {
           <div className="border border-border bg-card p-8 text-center text-sm text-muted">Reconciling host inventory…</div>
         ) : grouped.length === 0 ? (
           <div className="border border-dashed border-border p-8 text-center text-sm text-muted">
-            No deployments yet. Open a project to connect an existing app or launch a new instance.
+            No deployments yet. Choose New deployment to start from source, or find an app already running.
           </div>
         ) : grouped.map(({ group, items }) => (
           <div key={group?.id || "ungrouped"} className="border border-border bg-card">
@@ -370,7 +377,7 @@ export function DeploymentWorkspace() {
         ))}
       </section>
 
-      <section className="space-y-3">
+      <section id="running-apps" className="space-y-3">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <h3 className="text-sm font-medium">Suggested from {localDesktop ? "this computer" : "this host"}</h3>
@@ -381,7 +388,7 @@ export function DeploymentWorkspace() {
         {dismissed && <div role="status" className="flex flex-wrap items-center gap-3 text-xs text-muted"><span>{dismissed.name} dismissed.</span><button type="button" disabled={!!busy} className="gc-button gc-button-quiet" onClick={async () => { if (await mutate({ action: "restore", candidateId: dismissed.id }, "Restoring…", "Suggestion restored.", "undo")) setDismissed(null); }}>Undo</button></div>}
         {!loading && candidates.length === 0 ? (
           <div className="border border-dashed border-border p-6 text-center text-xs text-muted">
-            {discoveryError ? "Discovery is incomplete. Resolve the reported connection or Docker issue, then refresh discovery." : "No new suggestions. Use “Add project” to find projects in another folder."}
+            {discoveryError ? "Discovery is incomplete. Resolve the reported connection or Docker issue, then refresh discovery." : "No new apps found."}
           </div>
         ) : (
           <div className="grid gap-3 lg:grid-cols-2">
@@ -446,7 +453,6 @@ export function DeploymentWorkspace() {
         )}
       </section>
 
-      {addFolderOpen && <AddProjectFlow localDesktop={localDesktop} hostId={hostId} onClose={() => setAddFolderOpen(false)} onAdded={async (name) => { await load(); setMessage({ tone: "success", text: `${name} added to Projects. Its source is saved; no deployment has been started.` }); }} />}
       <ModalSurface
         open={Boolean(linkTarget)}
         onClose={() => {

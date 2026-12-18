@@ -63,6 +63,7 @@ describe("GroundControl distribution installer contract", () => {
 describe("upgrade access reporting", () => {
   it("reports unchecked unchanged access instead of incorrectly claiming private mode", () => {
     expect(installer).toContain('ACCESS_MODE="unchanged"; ACCESS_STATUS="unchecked"');
-    expect(installer).toContain('Existing publishing settings were preserved; public access was not checked by this upgrade.');
+    expect(installer).toContain('No browser address was verified for this unclaimed instance.');
+    expect(installer).toContain('If you already have a working dashboard address, keep using it.');
   });
 });

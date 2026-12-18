@@ -18,15 +18,15 @@ afterEach(async () => { await act(async () => root.unmount()); container.remove(
 async function click(text: string) { const button = [...document.querySelectorAll("button")].find((item) => item.textContent?.trim() === text || item.textContent?.startsWith(text)); expect(button).toBeTruthy(); await act(async () => button!.click()); }
 it("shows source independently from deployments and carries project, environment and host into launch", async () => {
   await act(async () => root.render(<ProjectGroupsPanel projectSlug="portal" />));
-  expect(container.textContent).toContain("/opt/code"); expect(container.textContent).toContain("ready for its first deployment");
-  await click("Add deployment"); await click("Launch a new deployment");
+  expect(container.textContent).toContain("/opt/code"); expect(container.textContent).toContain("No deployments yet");
+  await click("New deployment");
   const link = document.querySelector('[role="dialog"] a[href^="/templates"]');
   expect(link?.getAttribute("href")).toBe("/templates?projectId=7&environment=Production&hostId=3");
   expect(mutations).toEqual([]);
 });
 it("connects a running app to the chosen project and environment, excluding source-only folders", async () => {
   await act(async () => root.render(<ProjectGroupsPanel projectSlug="portal" />));
-  await click("Add deployment"); await click("Connect an existing deployment");
+  await click("Link a running app");
   expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("Code only");
   await act(async () => (document.querySelector('input[type="radio"]') as HTMLInputElement).click());
   await click("Connect deployment");
@@ -40,7 +40,7 @@ it("keeps Docker discovery failure actionable instead of showing no available de
     return original(url, init);
   }));
   await act(async () => root.render(<ProjectGroupsPanel projectSlug="portal" />));
-  await click("Add deployment"); await click("Connect an existing deployment");
+  await click("Link a running app");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Start Docker on the selected host");
   expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain("No available deployments");
 });

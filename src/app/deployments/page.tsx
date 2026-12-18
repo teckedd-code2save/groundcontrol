@@ -9,7 +9,7 @@ export default function DeploymentsPage() {
       <PageHeader
         eyebrow="Workloads"
         title="Deployments"
-        description="Enrol, operate, configure, and verify the workloads running across your hosts."
+        description="Deploy a new app or manage what’s already running."
       />
       <DeploymentWorkspace />
     </div>
