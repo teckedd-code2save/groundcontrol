@@ -132,7 +132,9 @@ it("can retry the same install after a port conflict", () => {
 it("does not print a localhost claim when the sandbox gives no routable address", () => {
   const result = install([], "", true, {}, false);
   expect(result.status).toBe(1);
-  expect(result.stdout).toContain("TCP 8000 allowed from your IP");
+  expect(result.stdout).toContain("TCP 8000 allowed from trusted clients");
+  expect(result.stdout).toContain("forward TCP 3003");
+  expect(result.stdout).toContain("--dashboard-url");
   expect(result.stdout).not.toMatch(/127\.0\.0\.1|example-only/);
 });
 
